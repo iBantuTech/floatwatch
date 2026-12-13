@@ -1,0 +1,45 @@
+# Dart / Flutter
+.dart_tool/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+coverage/
+*.iml
+.idea/
+*.log
+
+# Android
+**/android/local.properties
+**/android/.gradle/
+**/android/key.properties
+*.jks
+*.keystore
+google-services.json
+
+# iOS / Firebase
+GoogleService-Info.plist
+**/ios/Pods/
+firebase_options.dart
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+
+# Supabase local state
+backend/supabase/.branches/
+backend/supabase/.temp/
+
+# Real data: never commit
+**/private/
+
+# Personal and tool files
+notes/
+.kombai/
+.qodo/
+CLAUDE.md
+
+# OS
+Thumbs.db
+.DS_Store
