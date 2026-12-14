@@ -1,0 +1,8 @@
+name: floatwatch_workspace
+publish_to: none
+environment:
+  sdk: ^3.14.0
+workspace:
+  - agent_app
+  - owner_app
+  - packages/core
