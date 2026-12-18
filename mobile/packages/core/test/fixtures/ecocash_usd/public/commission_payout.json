@@ -1,0 +1,53 @@
+[
+  {
+    "id": "commission_payout_01",
+    "note": "plain case, 1st of the month; no balance shown",
+    "sender": "+263164USD",
+    "sms": "Commission disbursement is successful from your Commission wallet to MMONEY wallet for an Amount of USD 42.60 and Txn ID. CP261201.0600.T1000020.",
+    "expect": {
+      "type": "commission_payout",
+      "currency": "USD",
+      "amount_cents": 4260,
+      "net_sent_cents": null,
+      "balance_cents": null,
+      "commission_cents": null,
+      "reference": "CP261201.0600.T1000020",
+      "counterparty": "none",
+      "counterparty_agent_code": null
+    }
+  },
+  {
+    "id": "commission_payout_02",
+    "note": "15th of the month; line break in place of the space before and Txn ID",
+    "sender": "+263164USD",
+    "sms": "Commission disbursement is successful from your Commission wallet to MMONEY wallet for an Amount of USD 18.35\nand Txn ID. CP261215.0610.T1000021.",
+    "expect": {
+      "type": "commission_payout",
+      "currency": "USD",
+      "amount_cents": 1835,
+      "net_sent_cents": null,
+      "balance_cents": null,
+      "commission_cents": null,
+      "reference": "CP261215.0610.T1000021",
+      "counterparty": "none",
+      "counterparty_agent_code": null
+    }
+  },
+  {
+    "id": "commission_payout_03",
+    "note": "thousands separator in the amount; year rollover (1 January 2027)",
+    "sender": "+263164USD",
+    "sms": "Commission disbursement is successful from your Commission wallet to MMONEY wallet for an Amount of USD 1,025.40 and Txn ID. CP270101.0605.T1000022.",
+    "expect": {
+      "type": "commission_payout",
+      "currency": "USD",
+      "amount_cents": 102540,
+      "net_sent_cents": null,
+      "balance_cents": null,
+      "commission_cents": null,
+      "reference": "CP270101.0605.T1000022",
+      "counterparty": "none",
+      "counterparty_agent_code": null
+    }
+  }
+]

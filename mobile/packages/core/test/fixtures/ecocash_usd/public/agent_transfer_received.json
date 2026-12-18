@@ -1,0 +1,53 @@
+[
+  {
+    "id": "agent_transfer_received_01",
+    "note": "plain case",
+    "sender": "+263164USD",
+    "sms": "EcoCash: Transfer Confirmation. USD 300.00 from 099901 - RUMBIDZAI MOYO. Approval Code: PP261118.0730.T1000014. New Wallet Balance: USD 812.50.",
+    "expect": {
+      "type": "agent_transfer_received",
+      "currency": "USD",
+      "amount_cents": 30000,
+      "net_sent_cents": null,
+      "balance_cents": 81250,
+      "commission_cents": null,
+      "reference": "PP261118.0730.T1000014",
+      "counterparty": "agent",
+      "counterparty_agent_code": "099901"
+    }
+  },
+  {
+    "id": "agent_transfer_received_02",
+    "note": "large float top-up with thousands separators; line break in place of the space before Approval Code",
+    "sender": "+263164USD",
+    "sms": "EcoCash: Transfer Confirmation. USD 5,000.00 from 099902 - MUNYARADZI ZHOU.\nApproval Code: PP261118.1200.T1000015. New Wallet Balance: USD 5,640.00.",
+    "expect": {
+      "type": "agent_transfer_received",
+      "currency": "USD",
+      "amount_cents": 500000,
+      "net_sent_cents": null,
+      "balance_cents": 564000,
+      "commission_cents": null,
+      "reference": "PP261118.1200.T1000015",
+      "counterparty": "agent",
+      "counterparty_agent_code": "099902"
+    }
+  },
+  {
+    "id": "agent_transfer_received_03",
+    "note": "mixed-case name; line break in place of the space before New Wallet Balance",
+    "sender": "+263164USD",
+    "sms": "EcoCash: Transfer Confirmation. USD 150.00 from 099903 - Tsitsi kanengoni. Approval Code: PP261119.0800.T1000016.\nNew Wallet Balance: USD 498.20.",
+    "expect": {
+      "type": "agent_transfer_received",
+      "currency": "USD",
+      "amount_cents": 15000,
+      "net_sent_cents": null,
+      "balance_cents": 49820,
+      "commission_cents": null,
+      "reference": "PP261119.0800.T1000016",
+      "counterparty": "agent",
+      "counterparty_agent_code": "099903"
+    }
+  }
+]

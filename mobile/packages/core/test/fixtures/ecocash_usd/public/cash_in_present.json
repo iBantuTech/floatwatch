@@ -1,0 +1,70 @@
+[
+  {
+    "id": "cash_in_present_01",
+    "note": "plain case",
+    "sender": "+263164USD",
+    "sms": "USD 30.00 Cash-In sent to TAFADZWA MOYO. COMM: USD 0.12. TXN ID:CI261118.1849.T1000001. New balance: USD 827.00",
+    "expect": {
+      "type": "cash_in_present",
+      "currency": "USD",
+      "amount_cents": 3000,
+      "net_sent_cents": null,
+      "balance_cents": 82700,
+      "commission_cents": 12,
+      "reference": "CI261118.1849.T1000001",
+      "counterparty": "customer",
+      "counterparty_agent_code": null
+    }
+  },
+  {
+    "id": "cash_in_present_02",
+    "note": "thousands separator in the balance",
+    "sender": "+263164USD",
+    "sms": "USD 50.00 Cash-In sent to CHIPO NDLOVU. COMM: USD 0.20. TXN ID:CI261118.1902.T1000002. New balance: USD 1,240.00",
+    "expect": {
+      "type": "cash_in_present",
+      "currency": "USD",
+      "amount_cents": 5000,
+      "net_sent_cents": null,
+      "balance_cents": 124000,
+      "commission_cents": 20,
+      "reference": "CI261118.1902.T1000002",
+      "counterparty": "customer",
+      "counterparty_agent_code": null
+    }
+  },
+  {
+    "id": "cash_in_present_03",
+    "note": "mixed-case name; line break in place of the space before TXN ID",
+    "sender": "+263164USD",
+    "sms": "USD 15.50 Cash-In sent to Rudo moyo. COMM: USD 0.06.\nTXN ID:CI261119.0815.T1000003. New balance: USD 412.75",
+    "expect": {
+      "type": "cash_in_present",
+      "currency": "USD",
+      "amount_cents": 1550,
+      "net_sent_cents": null,
+      "balance_cents": 41275,
+      "commission_cents": 6,
+      "reference": "CI261119.0815.T1000003",
+      "counterparty": "customer",
+      "counterparty_agent_code": null
+    }
+  },
+  {
+    "id": "cash_in_present_04",
+    "note": "thousands separator in the amount and the balance",
+    "sender": "+263164USD",
+    "sms": "USD 1,200.00 Cash-In sent to TENDAI SIBANDA. COMM: USD 4.80. TXN ID:CI261119.1130.T1000004. New balance: USD 2,350.00",
+    "expect": {
+      "type": "cash_in_present",
+      "currency": "USD",
+      "amount_cents": 120000,
+      "net_sent_cents": null,
+      "balance_cents": 235000,
+      "commission_cents": 480,
+      "reference": "CI261119.1130.T1000004",
+      "counterparty": "customer",
+      "counterparty_agent_code": null
+    }
+  }
+]
