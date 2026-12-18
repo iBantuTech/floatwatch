@@ -35,7 +35,11 @@ class ParsedSms {
   final int? netSentCents;
 
   /// The float after the transaction. Null for a commission payout, which
-  /// shows none. An unknown message may have one.
+  /// shows none.
+  ///
+  /// On an unknown message this is unverified: it is the only USD balance
+  /// figure in the text, and could be an old balance or another wallet's.
+  /// Do not treat it as the current float without checking it.
   final int? balanceCents;
 
   /// Present cash-in only.
