@@ -1,0 +1,53 @@
+[
+  {
+    "id": "cash_out_diaspora_01",
+    "note": "plain case",
+    "sender": "+263164USD",
+    "sms": "USD 200.00 Diaspora Funds cash-out from 700000301 - SIMBARASHE NCUBE is successful. Txn ID: CO261118.1005.T1000011. New wallet balance: USD 1,150.00.",
+    "expect": {
+      "type": "cash_out_diaspora",
+      "currency": "USD",
+      "amount_cents": 20000,
+      "net_sent_cents": null,
+      "balance_cents": 115000,
+      "commission_cents": null,
+      "reference": "CO261118.1005.T1000011",
+      "counterparty": "customer",
+      "counterparty_agent_code": null
+    }
+  },
+  {
+    "id": "cash_out_diaspora_02",
+    "note": "mixed-case name; line break in place of the space before New wallet balance",
+    "sender": "+263164USD",
+    "sms": "USD 85.00 Diaspora Funds cash-out from 700000302 - Precious mlambo is successful. Txn ID: CO261118.1310.T1000012.\nNew wallet balance: USD 462.30.",
+    "expect": {
+      "type": "cash_out_diaspora",
+      "currency": "USD",
+      "amount_cents": 8500,
+      "net_sent_cents": null,
+      "balance_cents": 46230,
+      "commission_cents": null,
+      "reference": "CO261118.1310.T1000012",
+      "counterparty": "customer",
+      "counterparty_agent_code": null
+    }
+  },
+  {
+    "id": "cash_out_diaspora_03",
+    "note": "thousands separator in the amount and the balance",
+    "sender": "+263164USD",
+    "sms": "USD 2,500.00 Diaspora Funds cash-out from 700000303 - BLESSING CHIRWA is successful. Txn ID: CO261119.1445.T1000013. New wallet balance: USD 3,725.75.",
+    "expect": {
+      "type": "cash_out_diaspora",
+      "currency": "USD",
+      "amount_cents": 250000,
+      "net_sent_cents": null,
+      "balance_cents": 372575,
+      "commission_cents": null,
+      "reference": "CO261119.1445.T1000013",
+      "counterparty": "customer",
+      "counterparty_agent_code": null
+    }
+  }
+]

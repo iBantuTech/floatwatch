@@ -1,0 +1,53 @@
+[
+  {
+    "id": "agent_transfer_sent_01",
+    "note": "plain case; no full stop after the reference, two spaces after Balance:, no final full stop",
+    "sender": "+263164USD",
+    "sms": "USD 200.00 was sent to 099911 - KUDAKWASHE MAPFUMO. Approval Code: PP261118.1530.T1000017 New Wallet Balance:  USD 627.00",
+    "expect": {
+      "type": "agent_transfer_sent",
+      "currency": "USD",
+      "amount_cents": 20000,
+      "net_sent_cents": null,
+      "balance_cents": 62700,
+      "commission_cents": null,
+      "reference": "PP261118.1530.T1000017",
+      "counterparty": "agent",
+      "counterparty_agent_code": "099911"
+    }
+  },
+  {
+    "id": "agent_transfer_sent_02",
+    "note": "thousands separator in the amount and the balance; line break in place of the space before New Wallet Balance",
+    "sender": "+263164USD",
+    "sms": "USD 2,000.00 was sent to 099912 - NOMSA DUBE. Approval Code: PP261118.1745.T1000018\nNew Wallet Balance:  USD 1,083.40",
+    "expect": {
+      "type": "agent_transfer_sent",
+      "currency": "USD",
+      "amount_cents": 200000,
+      "net_sent_cents": null,
+      "balance_cents": 108340,
+      "commission_cents": null,
+      "reference": "PP261118.1745.T1000018",
+      "counterparty": "agent",
+      "counterparty_agent_code": "099912"
+    }
+  },
+  {
+    "id": "agent_transfer_sent_03",
+    "note": "mixed-case name; line break in place of the space before Approval Code",
+    "sender": "+263164USD",
+    "sms": "USD 45.00 was sent to 099913 - Tinashe makoni.\nApproval Code: PP261119.1215.T1000019 New Wallet Balance:  USD 380.15",
+    "expect": {
+      "type": "agent_transfer_sent",
+      "currency": "USD",
+      "amount_cents": 4500,
+      "net_sent_cents": null,
+      "balance_cents": 38015,
+      "commission_cents": null,
+      "reference": "PP261119.1215.T1000019",
+      "counterparty": "agent",
+      "counterparty_agent_code": "099913"
+    }
+  }
+]

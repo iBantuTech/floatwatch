@@ -1,0 +1,177 @@
+{
+  "id": "sequence_01",
+  "note": "one invented trading day (1 December 2026, a commission payout day); the payout lands in the float wallet",
+  "opening_balance_cents": 50000,
+  "fixtures": [
+    {
+      "id": "commission_payout_51",
+      "note": "early payout; no balance shown, so the running balance becomes 542.60",
+      "sender": "+263164USD",
+      "sms": "Commission disbursement is successful from your Commission wallet to MMONEY wallet for an Amount of USD 42.60 and Txn ID. CP261201.0600.T1000101.",
+      "expect": {
+        "type": "commission_payout",
+        "currency": "USD",
+        "amount_cents": 4260,
+        "net_sent_cents": null,
+        "balance_cents": null,
+        "commission_cents": null,
+        "reference": "CP261201.0600.T1000101",
+        "counterparty": "none",
+        "counterparty_agent_code": null
+      }
+    },
+    {
+      "id": "agent_transfer_received_51",
+      "note": "float top-up; the balance includes the commission payout before it",
+      "sender": "+263164USD",
+      "sms": "EcoCash: Transfer Confirmation. USD 1,000.00 from 099921 - CHENGETAI MUSHONGA. Approval Code: PP261201.0715.T1000102. New Wallet Balance: USD 1,542.60.",
+      "expect": {
+        "type": "agent_transfer_received",
+        "currency": "USD",
+        "amount_cents": 100000,
+        "net_sent_cents": null,
+        "balance_cents": 154260,
+        "commission_cents": null,
+        "reference": "PP261201.0715.T1000102",
+        "counterparty": "agent",
+        "counterparty_agent_code": "099921"
+      }
+    },
+    {
+      "id": "cash_in_present_51",
+      "note": "cash-in at the counter",
+      "sender": "+263164USD",
+      "sms": "USD 30.00 Cash-In sent to ANESU MOYO. COMM: USD 0.12. TXN ID:CI261201.0802.T1000103. New balance: USD 1,512.60",
+      "expect": {
+        "type": "cash_in_present",
+        "currency": "USD",
+        "amount_cents": 3000,
+        "net_sent_cents": null,
+        "balance_cents": 151260,
+        "commission_cents": 12,
+        "reference": "CI261201.0802.T1000103",
+        "counterparty": "customer",
+        "counterparty_agent_code": null
+      }
+    },
+    {
+      "id": "cash_out_local_51",
+      "note": "local cash-out",
+      "sender": "+263164USD",
+      "sms": "Ecocash CashOut Confirmation: USD 50.00 transfered from 700000401 - MAZVITA NYONI was successful. Txn ID: CO261201.0840.T1000104. New wallet balance: USD 1,562.60.",
+      "expect": {
+        "type": "cash_out_local",
+        "currency": "USD",
+        "amount_cents": 5000,
+        "net_sent_cents": null,
+        "balance_cents": 156260,
+        "commission_cents": null,
+        "reference": "CO261201.0840.T1000104",
+        "counterparty": "customer",
+        "counterparty_agent_code": null
+      }
+    },
+    {
+      "id": "cash_in_remote_51",
+      "note": "remote cash-in; the float moves by Amount, not Sent; line break before Approval Code",
+      "sender": "+263164USD",
+      "sms": "Send Money to other Confirmation: Amount: USD 120.00. Sent: USD 116.04 to 700000402 - Tapiwa Gora.\nApproval Code: CI261201.0955.T1000105. New balance: USD 1,442.60.",
+      "expect": {
+        "type": "cash_in_remote",
+        "currency": "USD",
+        "amount_cents": 12000,
+        "net_sent_cents": 11604,
+        "balance_cents": 144260,
+        "commission_cents": null,
+        "reference": "CI261201.0955.T1000105",
+        "counterparty": "customer",
+        "counterparty_agent_code": null
+      }
+    },
+    {
+      "id": "cash_out_diaspora_51",
+      "note": "Diaspora cash-out",
+      "sender": "+263164USD",
+      "sms": "USD 250.00 Diaspora Funds cash-out from 700000403 - RUVIMBO SITHOLE is successful. Txn ID: CO261201.1110.T1000106. New wallet balance: USD 1,692.60.",
+      "expect": {
+        "type": "cash_out_diaspora",
+        "currency": "USD",
+        "amount_cents": 25000,
+        "net_sent_cents": null,
+        "balance_cents": 169260,
+        "commission_cents": null,
+        "reference": "CO261201.1110.T1000106",
+        "counterparty": "customer",
+        "counterparty_agent_code": null
+      }
+    },
+    {
+      "id": "cash_in_present_52",
+      "note": "cash-in at the counter; mixed-case name",
+      "sender": "+263164USD",
+      "sms": "USD 15.50 Cash-In sent to Kuda mhlanga. COMM: USD 0.06. TXN ID:CI261201.1230.T1000107. New balance: USD 1,677.10",
+      "expect": {
+        "type": "cash_in_present",
+        "currency": "USD",
+        "amount_cents": 1550,
+        "net_sent_cents": null,
+        "balance_cents": 167710,
+        "commission_cents": 6,
+        "reference": "CI261201.1230.T1000107",
+        "counterparty": "customer",
+        "counterparty_agent_code": null
+      }
+    },
+    {
+      "id": "agent_transfer_sent_51",
+      "note": "float sent to another agent",
+      "sender": "+263164USD",
+      "sms": "USD 600.00 was sent to 099922 - NYASHA MARIMO. Approval Code: PP261201.1415.T1000108 New Wallet Balance:  USD 1,077.10",
+      "expect": {
+        "type": "agent_transfer_sent",
+        "currency": "USD",
+        "amount_cents": 60000,
+        "net_sent_cents": null,
+        "balance_cents": 107710,
+        "commission_cents": null,
+        "reference": "PP261201.1415.T1000108",
+        "counterparty": "agent",
+        "counterparty_agent_code": "099922"
+      }
+    },
+    {
+      "id": "cash_out_local_52",
+      "note": "local cash-out; mixed-case name",
+      "sender": "+263164USD",
+      "sms": "Ecocash CashOut Confirmation: USD 20.25 transfered from 700000404 - Shingai dube was successful. Txn ID: CO261201.1600.T1000109. New wallet balance: USD 1,097.35.",
+      "expect": {
+        "type": "cash_out_local",
+        "currency": "USD",
+        "amount_cents": 2025,
+        "net_sent_cents": null,
+        "balance_cents": 109735,
+        "commission_cents": null,
+        "reference": "CO261201.1600.T1000109",
+        "counterparty": "customer",
+        "counterparty_agent_code": null
+      }
+    },
+    {
+      "id": "cash_in_present_53",
+      "note": "large cash-in late in the day; the float ends low",
+      "sender": "+263164USD",
+      "sms": "USD 900.00 Cash-In sent to TINOTENDA CHIMA. COMM: USD 3.60. TXN ID:CI261201.1745.T1000110. New balance: USD 197.35",
+      "expect": {
+        "type": "cash_in_present",
+        "currency": "USD",
+        "amount_cents": 90000,
+        "net_sent_cents": null,
+        "balance_cents": 19735,
+        "commission_cents": 360,
+        "reference": "CI261201.1745.T1000110",
+        "counterparty": "customer",
+        "counterparty_agent_code": null
+      }
+    }
+  ]
+}

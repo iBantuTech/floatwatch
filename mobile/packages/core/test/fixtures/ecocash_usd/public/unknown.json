@@ -1,0 +1,70 @@
+[
+  {
+    "id": "unknown_01",
+    "note": "invented non-transaction message with no balance",
+    "sender": "+263164USD",
+    "sms": "Dear Agent, EcoCash will carry out scheduled system maintenance tonight. Some services may be unavailable. Thank you for your patience.",
+    "expect": {
+      "type": "unknown",
+      "currency": null,
+      "amount_cents": null,
+      "net_sent_cents": null,
+      "balance_cents": null,
+      "commission_cents": null,
+      "reference": null,
+      "counterparty": null,
+      "counterparty_agent_code": null
+    }
+  },
+  {
+    "id": "unknown_02",
+    "note": "invented reversal-like message; the balance is still read (reversal workaround)",
+    "sender": "+263164USD",
+    "sms": "Reversal of transaction CO261118.1120.T1000023 was successful. USD 25.00 has been debited from your wallet. New balance: USD 852.00.",
+    "expect": {
+      "type": "unknown",
+      "currency": null,
+      "amount_cents": null,
+      "net_sent_cents": null,
+      "balance_cents": 85200,
+      "commission_cents": null,
+      "reference": null,
+      "counterparty": null,
+      "counterparty_agent_code": null
+    }
+  },
+  {
+    "id": "unknown_03",
+    "note": "cash-in wording but a CO reference prefix; wording and prefix disagree, so unknown; the balance is still read",
+    "sender": "+263164USD",
+    "sms": "USD 30.00 Cash-In sent to FUNGAI MARUFU. COMM: USD 0.12. TXN ID:CO261119.1300.T1000024. New balance: USD 797.00",
+    "expect": {
+      "type": "unknown",
+      "currency": null,
+      "amount_cents": null,
+      "net_sent_cents": null,
+      "balance_cents": 79700,
+      "commission_cents": null,
+      "reference": null,
+      "counterparty": null,
+      "counterparty_agent_code": null
+    }
+  },
+  {
+    "id": "unknown_04",
+    "note": "invented ZiG (ZWG) message; ZiG is inactive, so unknown, and there is no balance: USD figure",
+    "sender": "+263164USD",
+    "sms": "ZWG 100.00 Cash-In sent to Lovemore chuma. COMM: ZWG 0.40. TXN ID:CI261119.1320.T1000025. New balance: ZWG 500.00",
+    "expect": {
+      "type": "unknown",
+      "currency": null,
+      "amount_cents": null,
+      "net_sent_cents": null,
+      "balance_cents": null,
+      "commission_cents": null,
+      "reference": null,
+      "counterparty": null,
+      "counterparty_agent_code": null
+    }
+  }
+]

@@ -1,0 +1,53 @@
+[
+  {
+    "id": "cash_in_remote_01",
+    "note": "Amount and Sent differ; the float moves by Amount",
+    "sender": "+263164USD",
+    "sms": "Send Money to other Confirmation: Amount: USD 240.00. Sent: USD 232.08 to 700000101 - Nyasha Chikore. Approval Code: CI261118.1415.T1000005. New balance: USD 585.50.",
+    "expect": {
+      "type": "cash_in_remote",
+      "currency": "USD",
+      "amount_cents": 24000,
+      "net_sent_cents": 23208,
+      "balance_cents": 58550,
+      "commission_cents": null,
+      "reference": "CI261118.1415.T1000005",
+      "counterparty": "customer",
+      "counterparty_agent_code": null
+    }
+  },
+  {
+    "id": "cash_in_remote_02",
+    "note": "line break in place of the space before Approval Code; thousands separator in the balance",
+    "sender": "+263164USD",
+    "sms": "Send Money to other Confirmation: Amount: USD 100.00. Sent: USD 96.70 to 700000102 - Farai Mutasa.\nApproval Code: CI261118.1630.T1000006. New balance: USD 1,034.25.",
+    "expect": {
+      "type": "cash_in_remote",
+      "currency": "USD",
+      "amount_cents": 10000,
+      "net_sent_cents": 9670,
+      "balance_cents": 103425,
+      "commission_cents": null,
+      "reference": "CI261118.1630.T1000006",
+      "counterparty": "customer",
+      "counterparty_agent_code": null
+    }
+  },
+  {
+    "id": "cash_in_remote_03",
+    "note": "thousands separator in Amount and Sent; line break in place of the space before New balance",
+    "sender": "+263164USD",
+    "sms": "Send Money to other Confirmation: Amount: USD 1,500.00. Sent: USD 1,450.50 to 700000103 - Kudzai Banda. Approval Code: CI261119.0945.T1000007.\nNew balance: USD 2,210.00.",
+    "expect": {
+      "type": "cash_in_remote",
+      "currency": "USD",
+      "amount_cents": 150000,
+      "net_sent_cents": 145050,
+      "balance_cents": 221000,
+      "commission_cents": null,
+      "reference": "CI261119.0945.T1000007",
+      "counterparty": "customer",
+      "counterparty_agent_code": null
+    }
+  }
+]

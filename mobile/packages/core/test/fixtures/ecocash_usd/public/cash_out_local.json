@@ -1,0 +1,53 @@
+[
+  {
+    "id": "cash_out_local_01",
+    "note": "plain case",
+    "sender": "+263164USD",
+    "sms": "Ecocash CashOut Confirmation: USD 50.00 transfered from 700000201 - MAKANAKA DUBE was successful. Txn ID: CO261118.0905.T1000008. New wallet balance: USD 877.00.",
+    "expect": {
+      "type": "cash_out_local",
+      "currency": "USD",
+      "amount_cents": 5000,
+      "net_sent_cents": null,
+      "balance_cents": 87700,
+      "commission_cents": null,
+      "reference": "CO261118.0905.T1000008",
+      "counterparty": "customer",
+      "counterparty_agent_code": null
+    }
+  },
+  {
+    "id": "cash_out_local_02",
+    "note": "thousands separator in the amount and the balance",
+    "sender": "+263164USD",
+    "sms": "Ecocash CashOut Confirmation: USD 1,040.00 transfered from 700000202 - GARIKAI MOYO was successful. Txn ID: CO261118.1120.T1000009. New wallet balance: USD 1,917.40.",
+    "expect": {
+      "type": "cash_out_local",
+      "currency": "USD",
+      "amount_cents": 104000,
+      "net_sent_cents": null,
+      "balance_cents": 191740,
+      "commission_cents": null,
+      "reference": "CO261118.1120.T1000009",
+      "counterparty": "customer",
+      "counterparty_agent_code": null
+    }
+  },
+  {
+    "id": "cash_out_local_03",
+    "note": "mixed-case name; line break in place of the space before Txn ID; small amount",
+    "sender": "+263164USD",
+    "sms": "Ecocash CashOut Confirmation: USD 7.25 transfered from 700000203 - Tatenda gumbo was successful.\nTxn ID: CO261119.1610.T1000010. New wallet balance: USD 303.60.",
+    "expect": {
+      "type": "cash_out_local",
+      "currency": "USD",
+      "amount_cents": 725,
+      "net_sent_cents": null,
+      "balance_cents": 30360,
+      "commission_cents": null,
+      "reference": "CO261119.1610.T1000010",
+      "counterparty": "customer",
+      "counterparty_agent_code": null
+    }
+  }
+]
