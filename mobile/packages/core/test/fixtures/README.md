@@ -18,10 +18,11 @@ test/fixtures/
   (`**/private/` in the root `.gitignore`). It exists only on your machine.
   When it is absent, the private tests are skipped and the run still passes.
 
-Run the checks from the package folder:
+Run the checks from the package folder (from the repository root:
+`cd mobile/packages/core`):
 
 ```
-cd C:\dev\fw\mobile\packages\core
+cd mobile/packages/core
 flutter test
 ```
 
@@ -70,8 +71,9 @@ fixtures. One fixture looks like this:
 | `counterparty` | `customer`, `agent` or `none`; `null` for unknown |
 | `counterparty_agent_code` | Agent transfers only: the 6-digit code as text (keeps the leading 0); otherwise `null` |
 
-For `unknown`, every field is `null` except `balance_cents`. That is set
-when the message contains a readable `balance: USD` figure.
+For `unknown`, `type` is `"unknown"` and every other field is `null` except
+`balance_cents`, which is set when the message contains a readable
+`balance: USD` figure.
 
 **Money is always whole cents.** USD 1,040.00 is `104000`. USD 0.12 is `12`.
 There are no decimals, so there are no rounding errors.
@@ -100,8 +102,11 @@ Starting from `opening_balance_cents`:
 - cash-outs (local and Diaspora), agent transfers received and commission
   payouts **add** it.
 
-Every `balance_cents` that is set must equal the running balance exactly.
-`unknown` fixtures cannot be in a sequence.
+Every `balance_cents` that is set must equal the running balance exactly,
+and the running balance must never go below zero. Fixtures must be in time
+order (by the date and time in their references). A sequence must include
+at least one of each of the seven known types. `unknown` fixtures cannot be
+in a sequence.
 
 ### Id numbering
 
@@ -138,7 +143,8 @@ an issue, a commit message or any file outside `private/`.
    `mobile/packages/core/test/fixtures/ecocash_usd/private/`
 2. **Copy the message** into a new fixture in a `.json` file in that folder.
    Any file name works, for example `cash_in_present.json`. Do not start the
-   name with `sequence_`.
+   name with `sequence_`. File names appear in test output, so never put a
+   real name, number or reference in a file name.
 3. **Replace every name** with an invented name. Keep the capitals or mixed
    case it had.
 4. **Replace every customer number** with one in `700000000` to `700000999`.
@@ -187,6 +193,9 @@ private fixtures get these checks:
 If check 7 fails, a real-looking number slipped through. The failure names
 the file, position and id, but **never shows the number or the message**.
 Open the file and fix it.
+
+No failure prints text from inside a fixture. Unexpected field names are
+only counted, and an id is shown only when it has the `<type>_NN` form.
 
 ### What the checks cannot catch
 

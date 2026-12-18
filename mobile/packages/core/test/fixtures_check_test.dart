@@ -5,8 +5,9 @@
 // 1, 2, 4, 5, 6 and 7 when their folder exists, and are skipped otherwise.
 //
 // Failure messages name the file, position and fixture id only. They never
-// repeat message text or the numbers found in it, so a failing private
-// fixture cannot leak anything into the test output.
+// repeat message text, the numbers found in it, unexpected field names, or an
+// id that is not of the safe `<type>_NN` form, so a failing private fixture
+// cannot leak anything into the test output.
 
 import 'package:flutter_test/flutter_test.dart';
 
@@ -190,19 +191,29 @@ void _forEachFixture(
     for (var i = 0; i < entries.length; i++) {
       final fixture = entries[i];
       if (fixture is! Map<String, Object?>) continue;
-      final id = fixture['id'];
-      final at = '${file.name}[$i]${id is String ? ' $id' : ''}';
+      final id = _safeId(fixture['id']);
+      final at = '${file.name}[$i]${id != null ? ' $id' : ''}';
       final expected = fixture['expect'];
       action(at, fixture, expected is Map<String, Object?> ? expected : null);
     }
   }
 }
 
+/// The id, only when it has the safe `<type>_NN` form (lowercase letters,
+/// underscores and two digits). Anything else could hold text from a
+/// private file, so it is never printed.
+String? _safeId(Object? id) =>
+    id is String && _idPattern.hasMatch(id) ? id : null;
+
+/// Missing fields are named (the names come from this file). Unexpected
+/// fields are only counted: their names come from the fixture file and could
+/// hold private text.
 List<String> _keyProblems(String at, Iterable<String> keys, Set<String> want) {
   final have = keys.toSet();
+  final unexpected = have.difference(want).length;
   return [
     for (final k in want.difference(have)) '$at: missing field "$k"',
-    for (final k in have.difference(want)) '$at: unexpected field "$k"',
+    if (unexpected > 0) '$at: $unexpected unexpected field(s)',
   ];
 }
 
@@ -272,7 +283,8 @@ List<String> _checkFixture(
 }) {
   final problems = <String>[];
   final id = fixture['id'];
-  final at = id is String ? '$position $id' : position;
+  final safeId = _safeId(id);
+  final at = safeId != null ? '$position $safeId' : position;
   void add(String message) => problems.add('$at: $message');
 
   problems.addAll(_keyProblems(at, fixture.keys, _fixtureFields));
@@ -380,7 +392,8 @@ List<String> _checkUniqueIds(List<FixtureFile> files) {
   void see(String id, String at) {
     final earlier = firstSeen[id];
     if (earlier != null) {
-      problems.add('$at: id "$id" is already used at $earlier');
+      final shown = _safeId(id) != null ? 'id "$id"' : 'its id';
+      problems.add('$at: $shown is already used at $earlier');
     } else {
       firstSeen[id] = at;
     }
