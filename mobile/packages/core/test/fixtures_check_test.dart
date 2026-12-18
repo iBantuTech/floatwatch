@@ -6,8 +6,8 @@
 //
 // Failure messages name the file, position and fixture id only. They never
 // repeat message text, the numbers found in it, unexpected field names, or an
-// id that is not of the safe `<type>_NN` form, so a failing private fixture
-// cannot leak anything into the test output.
+// id that is not a known type followed by two digits, so a failing private
+// fixture cannot leak anything into the test output.
 
 import 'package:flutter_test/flutter_test.dart';
 
@@ -199,11 +199,17 @@ void _forEachFixture(
   }
 }
 
-/// The id, only when it has the safe `<type>_NN` form (lowercase letters,
-/// underscores and two digits). Anything else could hold text from a
-/// private file, so it is never printed.
-String? _safeId(Object? id) =>
-    id is String && _idPattern.hasMatch(id) ? id : null;
+/// Prefixes an id may have and still be printed: fixed words from this file.
+const Set<String> _safeIdPrefixes = {..._allTypes, 'sequence'};
+
+/// The id, only when it is a known type (or `sequence`) followed by `_` and
+/// two digits. Anything else could hold text from a private file, such as a
+/// name, so it is never printed.
+String? _safeId(Object? id) {
+  if (id is! String) return null;
+  final m = _idPattern.firstMatch(id);
+  return m != null && _safeIdPrefixes.contains(m.group(1)) ? id : null;
+}
 
 /// Missing fields are named (the names come from this file). Unexpected
 /// fields are only counted: their names come from the fixture file and could

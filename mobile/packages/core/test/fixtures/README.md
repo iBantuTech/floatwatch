@@ -195,7 +195,8 @@ the file, position and id, but **never shows the number or the message**.
 Open the file and fix it.
 
 No failure prints text from inside a fixture. Unexpected field names are
-only counted, and an id is shown only when it has the `<type>_NN` form.
+only counted, and an id is shown only when it is one of the known types
+followed by two digits (for example `cash_out_local_70`).
 
 ### What the checks cannot catch
 
