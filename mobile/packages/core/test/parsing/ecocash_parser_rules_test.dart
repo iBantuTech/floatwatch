@@ -207,12 +207,12 @@ void main() {
     });
 
     test('the balance label matches in any case', () {
-      _expectUnknown('Notice. BALANCE: usd 10.00', balanceCents: 1000);
+      _expectUnknown('Notice. NEW BALANCE: usd 10.00', balanceCents: 1000);
     });
 
     test('two different balances give no balance', () {
       _expectUnknown(
-        'Old balance: USD 10.00. New balance: USD 20.00.',
+        'New balance: USD 10.00. New balance: USD 20.00.',
         balanceCents: null,
       );
     });
