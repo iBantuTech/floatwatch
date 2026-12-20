@@ -190,8 +190,8 @@ DateTime? _referenceTime(String reference, String prefix) {
 }
 
 /// A "New balance" or "New wallet balance" figure that is not cut out of a
-/// longer, malformed number. Any other balance could be an old one, or
-/// another wallet's.
+/// longer, malformed number. Only the label is checked, so the figure could
+/// still belong to another wallet.
 final RegExp _newBalance = RegExp(
   '\\bnew (?:wallet )?balance: USD ($moneyPattern)(?![.,]?\\d)',
   caseSensitive: false,

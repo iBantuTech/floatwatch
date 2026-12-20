@@ -83,10 +83,10 @@ How a message goes through:
 
 A message that fails step 3 or 4 is `unknown`. Every field is then null except
 the provider and, when the message shows one, the new USD balance. Only a
-figure labelled `New balance` or `New wallet balance` (any case) is kept; an
-old balance or another wallet's is not. If two such figures differ, neither is
-kept. An unknown message's balance is unverified: never take it as the current
-float without checking it.
+figure labelled `New balance` or `New wallet balance` (any case) is kept. The
+parser checks only the label, so the figure could still belong to another
+wallet. If two such figures differ, neither is kept. An unknown message's
+balance is unverified: never take it as the current float without checking it.
 
 **Kept:** the numbers, the reference and, for agent transfers, the other
 agent's 6-digit code. **Never kept:** the message text, names and customer

@@ -38,8 +38,9 @@ class ParsedSms {
   /// shows none.
   ///
   /// On an unknown message this is unverified: it was labelled "New balance"
-  /// or "New wallet balance", but the rest of the wording was not recognised.
-  /// Do not treat it as the current float without checking it.
+  /// or "New wallet balance", but the rest of the wording was not recognised,
+  /// so it could be another wallet's. Do not treat it as the current float
+  /// without checking it.
   final int? balanceCents;
 
   /// Present cash-in only.
