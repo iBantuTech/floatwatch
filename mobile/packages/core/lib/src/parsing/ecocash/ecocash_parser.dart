@@ -189,9 +189,11 @@ DateTime? _referenceTime(String reference, String prefix) {
   return isReal ? local.subtract(_zimbabweOffset) : null;
 }
 
-/// A balance figure that is not cut out of a longer, malformed number.
-final RegExp _anyBalance = RegExp(
-  'balance: USD ($moneyPattern)(?![.,]?\\d)',
+/// A "New balance" or "New wallet balance" figure that is not cut out of a
+/// longer, malformed number. Any other balance could be an old one, or
+/// another wallet's.
+final RegExp _newBalance = RegExp(
+  '\\bnew (?:wallet )?balance: USD ($moneyPattern)(?![.,]?\\d)',
   caseSensitive: false,
 );
 
@@ -199,7 +201,7 @@ final RegExp _anyBalance = RegExp(
 /// the figures differ, because the parser cannot tell which is the float.
 int? _unknownBalance(String text) {
   final figures = {
-    for (final match in _anyBalance.allMatches(text))
+    for (final match in _newBalance.allMatches(text))
       parseMoneyCents(match[1]!),
   };
   return figures.length == 1 ? figures.single : null;

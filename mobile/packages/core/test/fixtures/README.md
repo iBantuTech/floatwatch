@@ -72,8 +72,9 @@ fixtures. One fixture looks like this:
 | `counterparty_agent_code` | Agent transfers only: the 6-digit code as text (keeps the leading 0); otherwise `null` |
 
 For `unknown`, `type` is `"unknown"` and every other field is `null` except
-`balance_cents`, which is set when the message contains a readable
-`balance: USD` figure.
+`balance_cents`, which is set when the message shows one readable USD figure
+labelled `New balance` or `New wallet balance` (any case). Two different
+figures give `null`.
 
 **Money is always whole cents.** USD 1,040.00 is `104000`. USD 0.12 is `12`.
 There are no decimals, so there are no rounding errors.
@@ -117,6 +118,63 @@ in a sequence.
 | Private fixtures | `70` to `99` |
 
 Ids have two digits, so each type can have at most 99 fixtures in all.
+
+### Message templates
+
+The seven known wordings. The parts in `{ }` change from message to message;
+everything else is EcoCash's fixed wording.
+
+`cash_in_present`
+
+```
+USD {amount} Cash-In sent to {NAME}. COMM: USD {commission}. TXN ID:{reference}. New balance: USD {balance}
+```
+
+`cash_in_remote`
+
+```
+Send Money to other Confirmation: Amount: USD {amount}. Sent: USD {net sent} to {customer number} - {NAME}. Approval Code: {reference}. New balance: USD {balance}.
+```
+
+`cash_out_local`
+
+```
+Ecocash CashOut Confirmation: USD {amount} transfered from {customer number} - {NAME} was successful. Txn ID: {reference}. New wallet balance: USD {balance}.
+```
+
+`cash_out_diaspora`
+
+```
+USD {amount} Diaspora Funds cash-out from {customer number} - {NAME} is successful. Txn ID: {reference}. New wallet balance: USD {balance}.
+```
+
+`agent_transfer_received`
+
+```
+EcoCash: Transfer Confirmation. USD {amount} from {agent code} - {NAME}. Approval Code: {reference}. New Wallet Balance: USD {balance}.
+```
+
+`agent_transfer_sent`
+
+```
+USD {amount} was sent to {agent code} - {NAME}. Approval Code: {reference} New Wallet Balance:  USD {balance}
+```
+
+`commission_payout`
+
+```
+Commission disbursement is successful from your Commission wallet to MMONEY wallet for an Amount of USD {amount} and Txn ID. {reference}.
+```
+
+Keep these quirks when you write a fixture:
+
+- `transfered` is EcoCash's own spelling;
+- `cash_in_present` has no space after `TXN ID:`;
+- `agent_transfer_sent` has no full stop after the reference, and two spaces
+  after `Balance:`.
+
+The parser reads any run of spaces or line breaks as one space, and the final
+full stop is optional.
 
 ---
 
