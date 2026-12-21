@@ -127,44 +127,55 @@ everything else is EcoCash's fixed wording.
 `cash_in_present`
 
 ```
-USD {amount} Cash-In sent to {NAME}. COMM: USD {commission}. TXN ID:{reference}. New balance: USD {balance}
+USD {amount} Cash-In sent to {NAME}. COMM: USD {comm}. TXN ID:CI{ref}. New balance: USD {balance}
 ```
 
 `cash_in_remote`
 
 ```
-Send Money to other Confirmation: Amount: USD {amount}. Sent: USD {net sent} to {customer number} - {NAME}. Approval Code: {reference}. New balance: USD {balance}.
+Send Money to other Confirmation: Amount: USD {amount}. Sent: USD {net} to {CUSTOMER NO} - {Name}. Approval Code: CI{ref}. New balance: USD {balance}.
 ```
 
 `cash_out_local`
 
 ```
-Ecocash CashOut Confirmation: USD {amount} transfered from {customer number} - {NAME} was successful. Txn ID: {reference}. New wallet balance: USD {balance}.
+Ecocash CashOut Confirmation: USD {amount} transfered from {CUSTOMER NO} - {NAME} was successful. Txn ID: CO{ref}. New wallet balance: USD {balance}.
 ```
 
 `cash_out_diaspora`
 
 ```
-USD {amount} Diaspora Funds cash-out from {customer number} - {NAME} is successful. Txn ID: {reference}. New wallet balance: USD {balance}.
+USD {amount} Diaspora Funds cash-out from {CUSTOMER NO} - {NAME} is successful. Txn ID: CO{ref}. New wallet balance: USD {balance}.
 ```
 
 `agent_transfer_received`
 
 ```
-EcoCash: Transfer Confirmation. USD {amount} from {agent code} - {NAME}. Approval Code: {reference}. New Wallet Balance: USD {balance}.
+EcoCash: Transfer Confirmation. USD {amount} from {AGENT CODE} - {NAME}. Approval Code: PP{ref}. New Wallet Balance: USD {balance}.
 ```
 
 `agent_transfer_sent`
 
 ```
-USD {amount} was sent to {agent code} - {NAME}. Approval Code: {reference} New Wallet Balance:  USD {balance}
+USD {amount} was sent to {AGENT CODE} - {NAME}. Approval Code: PP{ref} New Wallet Balance:  USD {balance}
 ```
 
 `commission_payout`
 
 ```
-Commission disbursement is successful from your Commission wallet to MMONEY wallet for an Amount of USD {amount} and Txn ID. {reference}.
+Commission disbursement is successful from your Commission wallet to MMONEY wallet for an Amount of USD {amount} and Txn ID. CP{ref}.
 ```
+
+What the parts in `{ }` hold:
+
+- `{ref}` is `{YYMMDD}.{HHMM}.T{7 digits}`, after the 2-letter prefix shown
+  in each template (`CI`, `CO`, `PP`, `CP`).
+- `{CUSTOMER NO}` is 9 digits starting with 7.
+- `{AGENT CODE}` is 6 digits and can start with 0.
+- `{NAME}` was in capitals in the real samples, `{Name}` in mixed case.
+- Amounts may carry a thousands separator (`1,040.00`).
+- Whether real messages contain line breaks is unknown; the parser treats
+  them as spaces.
 
 Keep these quirks when you write a fixture:
 
