@@ -14,7 +14,12 @@ import org.json.JSONObject
  */
 class CaptureStore(context: Context) {
 
-    /** The newest inbox message already processed. */
+    /**
+     * How far capture has read: two high-water marks, kept separately. The
+     * largest inbox id processed and the latest inbox time processed (not
+     * necessarily from the same message). A message is new when it passes
+     * either mark; see [InboxReader.readAfter].
+     */
     data class Position(val dateMillis: Long, val inboxId: Long)
 
     private val prefs: SharedPreferences =
@@ -35,22 +40,35 @@ class CaptureStore(context: Context) {
             .commit()
 
     /**
-     * Saves the new position and adds [summary] (the map from Dart's
+     * Saves the position and adds [summary] (the map from Dart's
      * `CaptureSummary.toMap()`) to the totals, in one write, so a crash can
-     * never save one without the other. [runReceived] is the number of
+     * never save one without the other. [reached] holds the marks of the
+     * rows just processed, or null when there were none; each saved mark
+     * only moves forward, on its own. [runReceived] is the number of
      * messages received so far in this run, all batches included, shown as
      * the last run's count.
      */
-    fun recordSuccess(trigger: String, summary: Map<*, *>, now: Long, runReceived: Long): Boolean {
+    fun recordSuccess(
+        trigger: String,
+        summary: Map<*, *>,
+        now: Long,
+        runReceived: Long,
+        reached: Position?,
+    ): Boolean {
         val received = count(summary["received"])
         val edit = prefs.edit()
 
-        val newestDate = number(summary["newest_date_millis"])
-        val newestId = number(summary["newest_inbox_id"])
-        if (newestDate != null && newestId != null && isAfterPosition(newestDate, newestId)) {
+        if (reached != null) {
+            val current = position()
             edit.putBoolean(K_POSITION_SET, true)
-                .putLong(K_POSITION_DATE, newestDate)
-                .putLong(K_POSITION_ID, newestId)
+                .putLong(
+                    K_POSITION_DATE,
+                    maxOf(reached.dateMillis, current?.dateMillis ?: Long.MIN_VALUE),
+                )
+                .putLong(
+                    K_POSITION_ID,
+                    maxOf(reached.inboxId, current?.inboxId ?: Long.MIN_VALUE),
+                )
         }
 
         edit.putLong(K_TOTAL_RECEIVED, prefs.getLong(K_TOTAL_RECEIVED, 0L) + received)
@@ -107,12 +125,6 @@ class CaptureStore(context: Context) {
             "last_reference" to prefs.getString(K_LAST_REFERENCE, null),
             "last_capture_at" to longOrNull(K_LAST_CAPTURE_AT),
         )
-    }
-
-    private fun isAfterPosition(dateMillis: Long, inboxId: Long): Boolean {
-        val current = position() ?: return true
-        return dateMillis > current.dateMillis ||
-            (dateMillis == current.dateMillis && inboxId > current.inboxId)
     }
 
     private fun longOrNull(key: String): Long? =

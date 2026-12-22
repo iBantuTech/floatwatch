@@ -154,8 +154,11 @@ How a message goes through:
 2. **Job.** WorkManager runs one capture job at a time (`ecocash-capture`). A
    job woken by an SMS waits 3 seconds first and looks again up to three
    times, because the Messages app may not have saved the message yet.
-3. **Inbox read.** The job reads EcoCash messages newer than the saved
-   position, oldest first, up to 200 at a time. Only messages from the
+3. **Inbox read.** The job reads EcoCash messages not yet processed, in
+   inbox id order, up to 200 at a time. A message counts as new when its
+   inbox id is larger than the largest seen, or its time is later than the
+   latest seen, so a phone clock moved back cannot hide a message. Only
+   messages from the
    accepted senders are asked for, compared ignoring capitals and spaces at
    the ends (the same rule as the receiver), so messages from anyone else are
    never read, except the debug test sender's (see below).
@@ -165,10 +168,11 @@ How a message goes through:
 5. **Save.** The position moves forward only after Dart has answered, and in
    the same write as the totals. If anything fails, or the inbox gives no
    answer, the run records an error code and the same messages are read next
-   time. A save that does not reach the disk is recorded as `store_failed`.
+   time. A save that does not reach the disk is recorded as `store_failed`
+   (but see the known limits).
 
-**The first run** (on a new install) starts after the newest message already
-in the inbox, so old history is not imported. If the inbox cannot be read,
+**The first run** (on a new install) starts after the largest inbox id and
+the latest time already in the inbox, so old history is not imported. If the inbox cannot be read,
 the first run does not start; it tries again next time.
 
 | File | What it holds |
@@ -185,7 +189,8 @@ the first run does not start; it tries again next time.
 | `MainActivity.kt` | The SMS permission request and the debug screen's status |
 
 **Kept on the phone** (app-private storage, not backed up): the position
-(time and inbox id of the last message processed), totals by type, the last
+(the largest inbox id and the latest time processed, kept separately),
+totals by type, the last
 reference, and the last run's time, trigger, count and error code. **Never
 kept:** message text, names, numbers or amounts.
 
@@ -201,6 +206,10 @@ that only sends test messages. A release build has none.
 - After a force-stop, Android wakes nothing until the app is opened; the next
   app start catches up.
 - Duplicates are caught only within one batch until transactions are stored.
+- If a save fails after Android has already taken it into the app's memory,
+  a later save can still write it, so that batch may not be read again.
+  Today only counts are affected. The transaction store must save the
+  position in the same database transaction as the transactions.
 - An unknown message is counted, but its skeleton is not kept yet.
 - Tested on Android 10 only (the Samsung); Android 13+ is Task 4b.
 

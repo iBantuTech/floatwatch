@@ -74,15 +74,17 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
         try {
             var position = store.position()
             if (position == null) {
-                // First run: start after the newest message already in the
-                // inbox, so old history is not imported. If the start is not
-                // saved, the next run tries again rather than skip ahead.
+                // First run: start after the largest id and latest time
+                // already in the inbox, so old history is not imported. If
+                // the start is not saved, the next run tries again rather
+                // than skip ahead.
                 val start = read { reader.newestPosition() } ?: CaptureStore.Position(0L, 0L)
                 if (!store.startFrom(start.dateMillis, start.inboxId)) {
                     return fail(store, trigger, CaptureStore.ERROR_STORE_FAILED, received)
                 }
                 if (!store.recordSuccess(
                         trigger, mapOf("received" to 0), System.currentTimeMillis(), received,
+                        reached = null,
                     )
                 ) {
                     return fail(store, trigger, CaptureStore.ERROR_STORE_FAILED, received)
@@ -108,8 +110,17 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
                 }
 
                 val summary = runDart(rows)
+                // The marks these rows reach, each on its own: the largest
+                // inbox id and the latest time.
+                val reached = CaptureStore.Position(
+                    dateMillis = rows.maxOf { it.dateMillis },
+                    inboxId = rows.maxOf { it.inboxId },
+                )
                 val runSoFar = received + rows.size
-                if (!store.recordSuccess(trigger, summary, System.currentTimeMillis(), runSoFar)) {
+                if (!store.recordSuccess(
+                        trigger, summary, System.currentTimeMillis(), runSoFar, reached,
+                    )
+                ) {
                     // Not saved: stop rather than read the same rows again.
                     return fail(store, trigger, CaptureStore.ERROR_STORE_FAILED, received)
                 }
@@ -119,17 +130,19 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
                     TAG,
                     "batch $batches: received=${rows.size} parsed=${summary["parsed"]} " +
                         "unknown=${summary["unknown"]} duplicates=${summary["duplicates"]} " +
-                        "newestInboxId=${summary["newest_inbox_id"]}",
+                        "maxInboxId=${reached.inboxId}",
                 )
 
+                // Neither mark moved: stop, so a batch can never loop.
                 val next = store.position()
-                if (next == null || next == from) break // no progress: never loop
+                if (next == null || next == from) break
                 position = next
             }
 
             if (batches == 0 &&
                 !store.recordSuccess(
                     trigger, mapOf("received" to 0), System.currentTimeMillis(), received,
+                    reached = null,
                 )
             ) {
                 return fail(store, trigger, CaptureStore.ERROR_STORE_FAILED, received)

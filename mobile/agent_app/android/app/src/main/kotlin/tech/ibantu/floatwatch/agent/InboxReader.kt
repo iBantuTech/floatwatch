@@ -31,41 +31,46 @@ class InboxReader(context: Context) {
     private val resolver = context.applicationContext.contentResolver
 
     /**
-     * The newest accepted message already in the inbox, for the first run.
-     * Reads only its id and date, never the body. Null when the inbox holds
+     * The high-water marks of the accepted messages already in the inbox,
+     * for the first run: the largest inbox id and, separately, the latest
+     * time. Reads only ids and dates, never a body. Null when the inbox holds
      * none; throws [InboxUnavailable] when the inbox cannot be read.
      */
     fun newestPosition(): CaptureStore.Position? {
+        val maxId = newestValue(Telephony.Sms._ID) ?: return null
+        val maxDate = newestValue(Telephony.Sms.DATE) ?: return null
+        return CaptureStore.Position(dateMillis = maxDate, inboxId = maxId)
+    }
+
+    /** The largest value of [column] among accepted messages, or null when there are none. */
+    private fun newestValue(column: String): Long? {
         val senders = querySenders()
         val cursor = resolver.query(
             Telephony.Sms.Inbox.CONTENT_URI,
-            arrayOf(Telephony.Sms._ID, Telephony.Sms.DATE),
+            arrayOf(column),
             senderClause(senders),
             senders.toTypedArray(),
-            "${Telephony.Sms.DATE} DESC, ${Telephony.Sms._ID} DESC",
+            "$column DESC",
         ) ?: throw InboxUnavailable()
-        return cursor.use {
-            if (it.moveToFirst()) {
-                CaptureStore.Position(dateMillis = it.getLong(1), inboxId = it.getLong(0))
-            } else {
-                null
-            }
-        }
+        return cursor.use { if (it.moveToFirst()) it.getLong(0) else null }
     }
 
     /**
-     * Up to [limit] accepted messages after [position], oldest first. Throws
+     * Up to [limit] accepted messages not yet processed, in inbox id order.
+     * A message is new when its inbox id is larger than [position]'s
+     * largest id, or its time is later than [position]'s latest time. Inbox
+     * ids only grow, so a phone clock moved back cannot hide a new message;
+     * the time covers an id Android reused after a deletion. Reading in id
+     * order means a batch cut at [limit] leaves no gap. Throws
      * [InboxUnavailable] when the inbox cannot be read.
      */
     fun readAfter(position: CaptureStore.Position, limit: Int = 200): List<Row> {
         val senders = querySenders()
         val selection = "${senderClause(senders)} AND " +
-            "(${Telephony.Sms.DATE} > ? OR " +
-            "(${Telephony.Sms.DATE} = ? AND ${Telephony.Sms._ID} > ?))"
+            "(${Telephony.Sms._ID} > ? OR ${Telephony.Sms.DATE} > ?)"
         val args = senders + listOf(
-            position.dateMillis.toString(),
-            position.dateMillis.toString(),
             position.inboxId.toString(),
+            position.dateMillis.toString(),
         )
 
         val rows = ArrayList<Row>()
@@ -79,7 +84,7 @@ class InboxReader(context: Context) {
             ),
             selection,
             args.toTypedArray(),
-            "${Telephony.Sms.DATE} ASC, ${Telephony.Sms._ID} ASC",
+            "${Telephony.Sms._ID} ASC",
         ) ?: throw InboxUnavailable()
         result.use { cursor ->
             while (rows.size < limit && cursor.moveToNext()) {
@@ -100,16 +105,20 @@ class InboxReader(context: Context) {
      * How many inbox messages are stored with exactly the EcoCash address
      * (test sender excluded). Reads only `_id`. For the debug screen: 0 while
      * EcoCash messages are visible on the phone means EcoCash's stored address
-     * is not [SenderRules.ECOCASH].
+     * is not [SenderRules.ECOCASH]. The exact match is on purpose: this
+     * count shows how the phone stores the address. Throws
+     * [InboxUnavailable] when the inbox cannot be read, never a false 0.
      */
     fun countFromEcocash(): Int =
-        resolver.query(
-            Telephony.Sms.Inbox.CONTENT_URI,
-            arrayOf(Telephony.Sms._ID),
-            "${Telephony.Sms.ADDRESS} = ?",
-            arrayOf(SenderRules.ECOCASH),
-            null,
-        )?.use { it.count } ?: 0
+        (
+            resolver.query(
+                Telephony.Sms.Inbox.CONTENT_URI,
+                arrayOf(Telephony.Sms._ID),
+                "${Telephony.Sms.ADDRESS} = ?",
+                arrayOf(SenderRules.ECOCASH),
+                null,
+            ) ?: throw InboxUnavailable()
+        ).use { it.count }
 
     /** The accepted senders, trimmed and in capitals, to match [senderClause]. */
     private fun querySenders(): List<String> =
