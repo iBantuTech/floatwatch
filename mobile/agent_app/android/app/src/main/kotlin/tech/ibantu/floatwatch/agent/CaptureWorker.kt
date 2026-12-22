@@ -77,20 +77,15 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
                 // First run: start after the largest id and latest time
                 // already in the inbox, so old history is not imported. If
                 // the start is not saved, the next run tries again rather
-                // than skip ahead.
+                // than skip ahead. The run then reads on from the start like
+                // any other, so a message saved after it (such as the one
+                // that woke this job) is not left waiting.
                 val start = read { reader.newestPosition() } ?: CaptureStore.Position(0L, 0L)
                 if (!store.startFrom(start.dateMillis, start.inboxId)) {
                     return fail(store, trigger, CaptureStore.ERROR_STORE_FAILED, received)
                 }
-                if (!store.recordSuccess(
-                        trigger, mapOf("received" to 0), System.currentTimeMillis(), received,
-                        reached = null,
-                    )
-                ) {
-                    return fail(store, trigger, CaptureStore.ERROR_STORE_FAILED, received)
-                }
                 Log.i(TAG, "first run: start set after inboxId=${start.inboxId}")
-                return Result.success()
+                position = start
             }
 
             // A job woken by an SMS may run before the Messages app has saved
