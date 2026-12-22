@@ -56,25 +56,53 @@ class InboxReader(context: Context) {
     }
 
     /**
-     * Up to [limit] accepted messages not yet processed, in inbox id order.
-     * A message is new when its inbox id is larger than [position]'s
-     * largest id, or its time is later than [position]'s latest time. Inbox
-     * ids only grow, so a phone clock moved back cannot hide a new message;
-     * the time covers an id Android reused after a deletion. Reading in id
-     * order means a batch cut at [limit] leaves no gap: messages new by time
-     * only (id at or below the largest id) come first and are always read
-     * in full, and [limit] applies only from the first message new by id.
+     * About [limit] accepted messages not yet processed. A message is new
+     * when its inbox id is larger than [position]'s largest id, or its time
+     * is later than [position]'s latest time. Inbox ids only grow, so a
+     * phone clock moved back cannot hide a new message; the time covers an
+     * id Android reused after a deletion.
+     *
+     * A batch holds one kind only, so a cut at [limit] never leaves a gap:
+     * - Messages new by time only (id at or below the largest id) come
+     *   first, in time order. Everything left behind is later than the last
+     *   one read, so the time mark cannot pass it. The cut waits until the
+     *   time changes, so no message is left level with the mark.
+     * - Only when none are left, messages new by id, in id order. Everything
+     *   left behind has a larger id, so the id mark cannot pass it.
+     *
      * Throws [InboxUnavailable] when the inbox cannot be read.
      */
     fun readAfter(position: CaptureStore.Position, limit: Int = 200): List<Row> {
-        val senders = querySenders()
-        val selection = "${senderClause(senders)} AND " +
-            "(${Telephony.Sms._ID} > ? OR ${Telephony.Sms.DATE} > ?)"
-        val args = senders + listOf(
-            position.inboxId.toString(),
-            position.dateMillis.toString(),
+        val timeOnly = readRows(
+            "${Telephony.Sms._ID} <= ? AND ${Telephony.Sms.DATE} > ?",
+            listOf(position.inboxId.toString(), position.dateMillis.toString()),
+            "${Telephony.Sms.DATE} ASC, ${Telephony.Sms._ID} ASC",
+            limit,
+            cutAtNewTimeOnly = true,
         )
+        if (timeOnly.isNotEmpty()) return timeOnly
+        return readRows(
+            "${Telephony.Sms._ID} > ?",
+            listOf(position.inboxId.toString()),
+            "${Telephony.Sms._ID} ASC",
+            limit,
+            cutAtNewTimeOnly = false,
+        )
+    }
 
+    /**
+     * Accepted messages matching [condition], in [order], up to [limit].
+     * With [cutAtNewTimeOnly], reading goes past [limit] until the time
+     * changes, so messages sharing the last time are never split.
+     */
+    private fun readRows(
+        condition: String,
+        conditionArgs: List<String>,
+        order: String,
+        limit: Int,
+        cutAtNewTimeOnly: Boolean,
+    ): List<Row> {
+        val senders = querySenders()
         val rows = ArrayList<Row>()
         val result = resolver.query(
             Telephony.Sms.Inbox.CONTENT_URI,
@@ -84,20 +112,22 @@ class InboxReader(context: Context) {
                 Telephony.Sms.ADDRESS,
                 Telephony.Sms.BODY,
             ),
-            selection,
-            args.toTypedArray(),
-            "${Telephony.Sms._ID} ASC",
+            "${senderClause(senders)} AND ($condition)",
+            (senders + conditionArgs).toTypedArray(),
+            order,
         ) ?: throw InboxUnavailable()
         result.use { cursor ->
             while (cursor.moveToNext()) {
-                val newById = cursor.getLong(0) > position.inboxId
-                // Cutting among time-only messages could leave some behind
-                // the time mark for good, so the limit waits for id-new ones.
-                if (rows.size >= limit && newById) break
+                val dateMillis = cursor.getLong(1)
+                if (rows.size >= limit &&
+                    (!cutAtNewTimeOnly || dateMillis != rows.last().dateMillis)
+                ) {
+                    break
+                }
                 rows.add(
                     Row(
                         inboxId = cursor.getLong(0),
-                        dateMillis = cursor.getLong(1),
+                        dateMillis = dateMillis,
                         sender = cursor.getString(2) ?: "",
                         body = cursor.getString(3) ?: "",
                     ),

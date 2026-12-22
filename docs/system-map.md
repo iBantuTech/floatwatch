@@ -154,8 +154,10 @@ How a message goes through:
 2. **Job.** WorkManager runs one capture job at a time (`ecocash-capture`). A
    job woken by an SMS waits 3 seconds first and looks again up to three
    times, because the Messages app may not have saved the message yet.
-3. **Inbox read.** The job reads EcoCash messages not yet processed, in
-   inbox id order, up to 200 at a time. A message counts as new when its
+3. **Inbox read.** The job reads EcoCash messages not yet processed, up to
+   200 at a time: first any whose inbox id is old but whose time is new (a
+   reused id), in time order, then the rest in inbox id order, so a batch
+   cut at 200 never skips one. A message counts as new when its
    inbox id is larger than the largest seen, or its time is later than the
    latest seen, so a phone clock moved back cannot hide a message. Only
    messages from the
