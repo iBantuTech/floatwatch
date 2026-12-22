@@ -61,8 +61,10 @@ class InboxReader(context: Context) {
      * largest id, or its time is later than [position]'s latest time. Inbox
      * ids only grow, so a phone clock moved back cannot hide a new message;
      * the time covers an id Android reused after a deletion. Reading in id
-     * order means a batch cut at [limit] leaves no gap. Throws
-     * [InboxUnavailable] when the inbox cannot be read.
+     * order means a batch cut at [limit] leaves no gap: messages new by time
+     * only (id at or below the largest id) come first and are always read
+     * in full, and [limit] applies only from the first message new by id.
+     * Throws [InboxUnavailable] when the inbox cannot be read.
      */
     fun readAfter(position: CaptureStore.Position, limit: Int = 200): List<Row> {
         val senders = querySenders()
@@ -87,7 +89,11 @@ class InboxReader(context: Context) {
             "${Telephony.Sms._ID} ASC",
         ) ?: throw InboxUnavailable()
         result.use { cursor ->
-            while (rows.size < limit && cursor.moveToNext()) {
+            while (cursor.moveToNext()) {
+                val newById = cursor.getLong(0) > position.inboxId
+                // Cutting among time-only messages could leave some behind
+                // the time mark for good, so the limit waits for id-new ones.
+                if (rows.size >= limit && newById) break
                 rows.add(
                     Row(
                         inboxId = cursor.getLong(0),
