@@ -107,6 +107,12 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
                 }
 
                 val summary = runDart(rows)
+                // The position moves past every row sent, so Dart must have
+                // taken every one; otherwise none is saved and all are read
+                // again next time.
+                if ((summary["received"] as? Number)?.toLong() != rows.size.toLong()) {
+                    throw DartFailed()
+                }
                 // The marks these rows reach, each on its own: the largest
                 // inbox id and the latest time.
                 val reached = CaptureStore.Position(

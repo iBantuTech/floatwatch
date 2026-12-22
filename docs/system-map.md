@@ -165,17 +165,22 @@ How a message goes through:
    the ends (the same rule as the receiver), so messages from anyone else are
    never read, except the debug test sender's (see below).
 4. **Dart.** The batch is handed, in memory, to Dart running with no screen.
-   `processInboxBatch` parses each message and returns counts by type, the
-   last reference and the newest position. No text comes back.
+   `processInboxBatch` parses each message and returns counts by type and
+   the last reference. No text comes back. If Dart's count does not match
+   the batch, the run records `dart_failed`.
 5. **Save.** The position moves forward only after Dart has answered, and in
-   the same write as the totals. If anything fails, or the inbox gives no
+   the same write as the totals. The position is worked out from the
+   messages read: the largest inbox id and, separately, the latest time.
+   If anything fails, or the inbox gives no
    answer, the run records an error code and the same messages are read next
    time. A save that does not reach the disk is recorded as `store_failed`
    (but see the known limits).
 
 **The first run** (on a new install) starts after the largest inbox id and
-the latest time already in the inbox, so old history is not imported. If the inbox cannot be read,
-the first run does not start; it tries again next time.
+the latest time already in the inbox, both read together in one query, so
+old history is not imported. It then reads on from there like any other
+run. If the inbox cannot be read, the first run does not start; it tries
+again next time.
 
 | File | What it holds |
 | --- | --- |
@@ -212,6 +217,14 @@ that only sends test messages. A release build has none.
   a later save can still write it, so that batch may not be read again.
   Today only counts are affected. The transaction store must save the
   position in the same database transaction as the transactions.
+- A batch can go over 200 messages only when messages share the same
+  millisecond.
+- A message already in the inbox when the first run sets its start counts
+  as old history, even the one that woke it. Setting the start at consent
+  or pairing is for the planner.
+- A message with a reused inbox id is caught by its time only. It can still
+  be missed if the phone's clock was moved back, or if a message just read
+  is deleted and its id reused within the same millisecond.
 - An unknown message is counted, but its skeleton is not kept yet.
 - Tested on Android 10 only (the Samsung); Android 13+ is Task 4b.
 

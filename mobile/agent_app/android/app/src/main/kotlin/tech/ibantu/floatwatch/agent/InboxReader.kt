@@ -33,26 +33,32 @@ class InboxReader(context: Context) {
     /**
      * The high-water marks of the accepted messages already in the inbox,
      * for the first run: the largest inbox id and, separately, the latest
-     * time. Reads only ids and dates, never a body. Null when the inbox holds
-     * none; throws [InboxUnavailable] when the inbox cannot be read.
+     * time. Both come from one query, so they describe the same moment: a
+     * message arriving meanwhile is either wholly in the start or wholly
+     * after it. Reads only ids and dates, never a body. Null when the inbox
+     * holds none; throws [InboxUnavailable] when the inbox cannot be read.
      */
     fun newestPosition(): CaptureStore.Position? {
-        val maxId = newestValue(Telephony.Sms._ID) ?: return null
-        val maxDate = newestValue(Telephony.Sms.DATE) ?: return null
-        return CaptureStore.Position(dateMillis = maxDate, inboxId = maxId)
-    }
-
-    /** The largest value of [column] among accepted messages, or null when there are none. */
-    private fun newestValue(column: String): Long? {
         val senders = querySenders()
         val cursor = resolver.query(
             Telephony.Sms.Inbox.CONTENT_URI,
-            arrayOf(column),
+            arrayOf(Telephony.Sms._ID, Telephony.Sms.DATE),
             senderClause(senders),
             senders.toTypedArray(),
-            "$column DESC",
+            null,
         ) ?: throw InboxUnavailable()
-        return cursor.use { if (it.moveToFirst()) it.getLong(0) else null }
+        var found = false
+        var maxId = Long.MIN_VALUE
+        var maxDate = Long.MIN_VALUE
+        cursor.use {
+            while (it.moveToNext()) {
+                found = true
+                maxId = maxOf(maxId, it.getLong(0))
+                maxDate = maxOf(maxDate, it.getLong(1))
+            }
+        }
+        if (!found) return null
+        return CaptureStore.Position(dateMillis = maxDate, inboxId = maxId)
     }
 
     /**
@@ -70,9 +76,24 @@ class InboxReader(context: Context) {
      * - Only when none are left, messages new by id, in id order. Everything
      *   left behind has a larger id, so the id mark cannot pass it.
      *
+     * The id query runs first and the time-only query second. Android gives
+     * each new message the next id after the largest, and messages appear
+     * in the order they are saved, so a reused-id message saved before the
+     * second query is found by it, and one saved after it has an id larger
+     * than every message already read, so the id mark catches it. (Asked
+     * the other way round, a reused-id message saved between the queries
+     * could be passed by the time mark and never read.)
+     *
      * Throws [InboxUnavailable] when the inbox cannot be read.
      */
     fun readAfter(position: CaptureStore.Position, limit: Int = 200): List<Row> {
+        val idNew = readRows(
+            "${Telephony.Sms._ID} > ?",
+            listOf(position.inboxId.toString()),
+            "${Telephony.Sms._ID} ASC",
+            limit,
+            cutAtNewTimeOnly = false,
+        )
         val timeOnly = readRows(
             "${Telephony.Sms._ID} <= ? AND ${Telephony.Sms.DATE} > ?",
             listOf(position.inboxId.toString(), position.dateMillis.toString()),
@@ -80,14 +101,7 @@ class InboxReader(context: Context) {
             limit,
             cutAtNewTimeOnly = true,
         )
-        if (timeOnly.isNotEmpty()) return timeOnly
-        return readRows(
-            "${Telephony.Sms._ID} > ?",
-            listOf(position.inboxId.toString()),
-            "${Telephony.Sms._ID} ASC",
-            limit,
-            cutAtNewTimeOnly = false,
-        )
+        return if (timeOnly.isNotEmpty()) timeOnly else idNew
     }
 
     /**
