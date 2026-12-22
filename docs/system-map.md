@@ -156,16 +156,20 @@ How a message goes through:
    times, because the Messages app may not have saved the message yet.
 3. **Inbox read.** The job reads EcoCash messages newer than the saved
    position, oldest first, up to 200 at a time. Only messages from the
-   accepted senders are asked for, so personal messages are never read.
+   accepted senders are asked for, compared ignoring capitals and spaces at
+   the ends (the same rule as the receiver), so messages from anyone else are
+   never read, except the debug test sender's (see below).
 4. **Dart.** The batch is handed, in memory, to Dart running with no screen.
    `processInboxBatch` parses each message and returns counts by type, the
    last reference and the newest position. No text comes back.
 5. **Save.** The position moves forward only after Dart has answered, and in
-   the same write as the totals. If anything fails, the same messages are
-   read next time.
+   the same write as the totals. If anything fails, or the inbox gives no
+   answer, the run records an error code and the same messages are read next
+   time. A save that does not reach the disk is recorded as `store_failed`.
 
 **The first run** (on a new install) starts after the newest message already
-in the inbox, so old history is not imported.
+in the inbox, so old history is not imported. If the inbox cannot be read,
+the first run does not start; it tries again next time.
 
 | File | What it holds |
 | --- | --- |
@@ -188,7 +192,9 @@ kept:** message text, names, numbers or amounts.
 **Logs** hold only counts, inbox ids, triggers, times and error codes.
 
 **The debug test sender.** A debug build also accepts one test phone number,
-read from the git-ignored `local.properties`. A release build has none.
+read from the git-ignored `local.properties`. In a debug build, every message
+from that number is read in memory, personal ones included, so use a phone
+that only sends test messages. A release build has none.
 
 **Known limits:**
 

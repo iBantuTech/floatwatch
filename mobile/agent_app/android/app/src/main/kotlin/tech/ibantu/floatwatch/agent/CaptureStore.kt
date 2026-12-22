@@ -37,9 +37,11 @@ class CaptureStore(context: Context) {
     /**
      * Saves the new position and adds [summary] (the map from Dart's
      * `CaptureSummary.toMap()`) to the totals, in one write, so a crash can
-     * never save one without the other.
+     * never save one without the other. [runReceived] is the number of
+     * messages received so far in this run, all batches included, shown as
+     * the last run's count.
      */
-    fun recordSuccess(trigger: String, summary: Map<*, *>, now: Long): Boolean {
+    fun recordSuccess(trigger: String, summary: Map<*, *>, now: Long, runReceived: Long): Boolean {
         val received = count(summary["received"])
         val edit = prefs.edit()
 
@@ -61,7 +63,7 @@ class CaptureStore(context: Context) {
             .putString(K_TOTAL_BY_TYPE, mergedByType(summary["by_type"]))
             .putLong(K_LAST_RUN_AT, now)
             .putString(K_LAST_RUN_TRIGGER, trigger)
-            .putLong(K_LAST_RUN_RECEIVED, received)
+            .putLong(K_LAST_RUN_RECEIVED, runReceived.coerceAtLeast(0L))
             .remove(K_LAST_ERROR)
 
         // Kept only when it has the exact shape of a reference, so nothing
@@ -73,12 +75,16 @@ class CaptureStore(context: Context) {
         return edit.commit()
     }
 
-    /** A failed run. The position and totals stay, so the same messages are read again. */
-    fun recordFailure(trigger: String, errorCode: String, now: Long): Boolean =
+    /**
+     * A failed run. The position and totals stay as last saved, so messages
+     * not yet saved are read again. [runReceived] is the number of messages
+     * this run had already saved before it failed.
+     */
+    fun recordFailure(trigger: String, errorCode: String, now: Long, runReceived: Long): Boolean =
         prefs.edit()
             .putLong(K_LAST_RUN_AT, now)
             .putString(K_LAST_RUN_TRIGGER, trigger)
-            .putLong(K_LAST_RUN_RECEIVED, 0L)
+            .putLong(K_LAST_RUN_RECEIVED, runReceived.coerceAtLeast(0L))
             .putString(K_LAST_ERROR, errorCode)
             .commit()
 
@@ -144,6 +150,8 @@ class CaptureStore(context: Context) {
         const val ERROR_INBOX_READ_FAILED = "inbox_read_failed"
         const val ERROR_DART_FAILED = "dart_failed"
         const val ERROR_DART_TIMEOUT = "dart_timeout"
+        /** A write to this store did not reach the disk. */
+        const val ERROR_STORE_FAILED = "store_failed"
 
         private const val FILE = "floatwatch_capture"
 

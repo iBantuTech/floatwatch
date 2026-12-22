@@ -37,7 +37,9 @@ import kotlinx.coroutines.withTimeout
  * It reads new EcoCash messages from the inbox (after the saved position),
  * hands them to Dart in a headless Flutter engine (Dart with no screen), and
  * saves the summary Dart returns. The position moves only after Dart has
- * answered; if anything fails, the same messages are read next time.
+ * answered and the save has reached the disk; if anything fails, the same
+ * messages are read next time. A save that does not reach the disk is
+ * recorded as `store_failed`.
  *
  * Logs hold counts, inbox ids, times and error codes only: never message
  * text, senders, references or exception messages.
@@ -63,18 +65,28 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
         if (applicationContext.checkSelfPermission(Manifest.permission.READ_SMS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            return fail(store, trigger, CaptureStore.ERROR_NO_PERMISSION)
+            return fail(store, trigger, CaptureStore.ERROR_NO_PERMISSION, 0L)
         }
 
         val reader = InboxReader(applicationContext)
+        // Messages this run has received and saved so far, all batches included.
+        var received = 0L
         try {
             var position = store.position()
             if (position == null) {
                 // First run: start after the newest message already in the
-                // inbox, so old history is not imported.
+                // inbox, so old history is not imported. If the start is not
+                // saved, the next run tries again rather than skip ahead.
                 val start = read { reader.newestPosition() } ?: CaptureStore.Position(0L, 0L)
-                store.startFrom(start.dateMillis, start.inboxId)
-                store.recordSuccess(trigger, mapOf("received" to 0), System.currentTimeMillis())
+                if (!store.startFrom(start.dateMillis, start.inboxId)) {
+                    return fail(store, trigger, CaptureStore.ERROR_STORE_FAILED, received)
+                }
+                if (!store.recordSuccess(
+                        trigger, mapOf("received" to 0), System.currentTimeMillis(), received,
+                    )
+                ) {
+                    return fail(store, trigger, CaptureStore.ERROR_STORE_FAILED, received)
+                }
                 Log.i(TAG, "first run: start set after inboxId=${start.inboxId}")
                 return Result.success()
             }
@@ -83,7 +95,6 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
             // the message, so it looks again a few times.
             var rereadsLeft = if (trigger == CaptureStore.TRIGGER_SMS) REREADS else 0
             var batches = 0
-            var received = 0L
             while (!isStopped) {
                 val from = position ?: break
                 val rows = read { reader.readAfter(from, BATCH_LIMIT) }
@@ -97,12 +108,13 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
                 }
 
                 val summary = runDart(rows)
-                if (!store.recordSuccess(trigger, summary, System.currentTimeMillis())) {
+                val runSoFar = received + rows.size
+                if (!store.recordSuccess(trigger, summary, System.currentTimeMillis(), runSoFar)) {
                     // Not saved: stop rather than read the same rows again.
-                    return fail(store, trigger, CaptureStore.ERROR_DART_FAILED)
+                    return fail(store, trigger, CaptureStore.ERROR_STORE_FAILED, received)
                 }
                 batches++
-                received += rows.size
+                received = runSoFar
                 Log.i(
                     TAG,
                     "batch $batches: received=${rows.size} parsed=${summary["parsed"]} " +
@@ -115,8 +127,12 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
                 position = next
             }
 
-            if (batches == 0) {
-                store.recordSuccess(trigger, mapOf("received" to 0), System.currentTimeMillis())
+            if (batches == 0 &&
+                !store.recordSuccess(
+                    trigger, mapOf("received" to 0), System.currentTimeMillis(), received,
+                )
+            ) {
+                return fail(store, trigger, CaptureStore.ERROR_STORE_FAILED, received)
             }
             Log.i(
                 TAG,
@@ -125,19 +141,19 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
             )
             return Result.success()
         } catch (e: SecurityException) {
-            return fail(store, trigger, CaptureStore.ERROR_NO_PERMISSION)
+            return fail(store, trigger, CaptureStore.ERROR_NO_PERMISSION, received)
         } catch (e: InboxReadFailed) {
-            return fail(store, trigger, CaptureStore.ERROR_INBOX_READ_FAILED)
+            return fail(store, trigger, CaptureStore.ERROR_INBOX_READ_FAILED, received)
         } catch (e: DartTimeout) {
-            return fail(store, trigger, CaptureStore.ERROR_DART_TIMEOUT)
+            return fail(store, trigger, CaptureStore.ERROR_DART_TIMEOUT, received)
         } catch (e: DartFailed) {
-            return fail(store, trigger, CaptureStore.ERROR_DART_FAILED)
+            return fail(store, trigger, CaptureStore.ERROR_DART_FAILED, received)
         } catch (e: CancellationException) {
-            throw e // Android stopped the job; the position has not moved
+            throw e // Android stopped the job; unsaved batches are read again
         } catch (e: Exception) {
             // Anything else (for example the engine failing to start). The
             // exception is never logged: its text could quote a message.
-            return fail(store, trigger, CaptureStore.ERROR_DART_FAILED)
+            return fail(store, trigger, CaptureStore.ERROR_DART_FAILED, received)
         } finally {
             withContext(NonCancellable + mainThread) {
                 engine?.destroy()
@@ -150,10 +166,12 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
     /**
      * Records a failed run. Returns success so WorkManager does not retry on
      * its own and does not cancel runs queued behind this one; the next SMS
-     * or app start reads the same messages again.
+     * or app start reads the same messages again. If even this status cannot
+     * be saved, storage is broken and a retry would not help.
+     * [runReceived] is what this run had already saved before failing.
      */
-    private fun fail(store: CaptureStore, trigger: String, code: String): Result {
-        store.recordFailure(trigger, code, System.currentTimeMillis())
+    private fun fail(store: CaptureStore, trigger: String, code: String, runReceived: Long): Result {
+        store.recordFailure(trigger, code, System.currentTimeMillis(), runReceived)
         Log.w(TAG, "run failed: trigger=$trigger error=$code")
         return Result.success()
     }

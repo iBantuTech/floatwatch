@@ -8,8 +8,12 @@ import android.provider.Telephony
  * phone's SMS inbox. The sender filter is part of the query, so messages from
  * anyone else are never read into the app.
  *
+ * Senders are compared trimmed and in capitals, the same rule as
+ * [SenderRules.isAccepted], so the receiver and the query never disagree.
+ *
  * Errors are thrown to the caller and never logged here: a SecurityException
- * means READ_SMS is not granted.
+ * means READ_SMS is not granted, and [InboxUnavailable] means the inbox gave
+ * no answer (which is never taken to mean "no messages").
  */
 class InboxReader(context: Context) {
 
@@ -21,30 +25,40 @@ class InboxReader(context: Context) {
         override fun toString(): String = "Row(inboxId=$inboxId)"
     }
 
+    /** The inbox gave no answer (no cursor). Carries no message text. */
+    class InboxUnavailable : Exception()
+
     private val resolver = context.applicationContext.contentResolver
 
     /**
      * The newest accepted message already in the inbox, for the first run.
-     * Reads only its id and date, never the body. Null when there is none.
+     * Reads only its id and date, never the body. Null when the inbox holds
+     * none; throws [InboxUnavailable] when the inbox cannot be read.
      */
     fun newestPosition(): CaptureStore.Position? {
-        val senders = SenderRules.querySenders()
-        resolver.query(
+        val senders = querySenders()
+        val cursor = resolver.query(
             Telephony.Sms.Inbox.CONTENT_URI,
             arrayOf(Telephony.Sms._ID, Telephony.Sms.DATE),
             senderClause(senders),
             senders.toTypedArray(),
             "${Telephony.Sms.DATE} DESC, ${Telephony.Sms._ID} DESC",
-        )?.use { cursor ->
-            if (!cursor.moveToFirst()) return null
-            return CaptureStore.Position(dateMillis = cursor.getLong(1), inboxId = cursor.getLong(0))
+        ) ?: throw InboxUnavailable()
+        return cursor.use {
+            if (it.moveToFirst()) {
+                CaptureStore.Position(dateMillis = it.getLong(1), inboxId = it.getLong(0))
+            } else {
+                null
+            }
         }
-        return null
     }
 
-    /** Up to [limit] accepted messages after [position], oldest first. */
+    /**
+     * Up to [limit] accepted messages after [position], oldest first. Throws
+     * [InboxUnavailable] when the inbox cannot be read.
+     */
     fun readAfter(position: CaptureStore.Position, limit: Int = 200): List<Row> {
-        val senders = SenderRules.querySenders()
+        val senders = querySenders()
         val selection = "${senderClause(senders)} AND " +
             "(${Telephony.Sms.DATE} > ? OR " +
             "(${Telephony.Sms.DATE} = ? AND ${Telephony.Sms._ID} > ?))"
@@ -55,7 +69,7 @@ class InboxReader(context: Context) {
         )
 
         val rows = ArrayList<Row>()
-        resolver.query(
+        val result = resolver.query(
             Telephony.Sms.Inbox.CONTENT_URI,
             arrayOf(
                 Telephony.Sms._ID,
@@ -66,7 +80,8 @@ class InboxReader(context: Context) {
             selection,
             args.toTypedArray(),
             "${Telephony.Sms.DATE} ASC, ${Telephony.Sms._ID} ASC",
-        )?.use { cursor ->
+        ) ?: throw InboxUnavailable()
+        result.use { cursor ->
             while (rows.size < limit && cursor.moveToNext()) {
                 rows.add(
                     Row(
@@ -96,7 +111,14 @@ class InboxReader(context: Context) {
             null,
         )?.use { it.count } ?: 0
 
-    /** `address IN (?, ?)`: the values are passed as arguments, never in the text. */
+    /** The accepted senders, trimmed and in capitals, to match [senderClause]. */
+    private fun querySenders(): List<String> =
+        SenderRules.querySenders().map { it.trim().uppercase() }
+
+    /**
+     * `UPPER(TRIM(address)) IN (?, ?)`: the stored address is compared trimmed
+     * and in capitals. The values are passed as arguments, never in the text.
+     */
     private fun senderClause(senders: List<String>): String =
-        "${Telephony.Sms.ADDRESS} IN (${senders.joinToString(", ") { "?" }})"
+        "UPPER(TRIM(${Telephony.Sms.ADDRESS})) IN (${senders.joinToString(", ") { "?" }})"
 }
