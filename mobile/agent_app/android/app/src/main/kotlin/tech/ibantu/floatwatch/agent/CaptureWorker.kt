@@ -94,14 +94,16 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
             }
 
             // A job woken by an SMS may run before the Messages app has saved
-            // the message, so it looks again a few times.
+            // the message, so it looks again a few times. This holds even
+            // after it has caught up on earlier messages: they may not
+            // include the one that woke it.
             var rereadsLeft = if (trigger == CaptureStore.TRIGGER_SMS) REREADS else 0
             var batches = 0
             while (!isStopped) {
                 val from = position ?: break
                 val rows = read { reader.readAfter(from, BATCH_LIMIT) }
                 if (rows.isEmpty()) {
-                    if (batches == 0 && rereadsLeft > 0) {
+                    if (rereadsLeft > 0) {
                         rereadsLeft--
                         delay(REREAD_DELAY_MS)
                         continue
