@@ -141,6 +141,17 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
                 position = next
             }
 
+            if (isStopped) {
+                // Android stopped the job. Saved batches stay saved; the
+                // status is left as it was, so an earlier error is not
+                // replaced by an empty run. The next run carries on.
+                Log.i(
+                    TAG,
+                    "run stopped: trigger=$trigger batches=$batches received=$received",
+                )
+                return Result.success()
+            }
+
             if (batches == 0 &&
                 !store.recordSuccess(
                     trigger, mapOf("received" to 0), System.currentTimeMillis(), received,
