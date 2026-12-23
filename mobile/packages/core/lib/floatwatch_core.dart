@@ -1,3 +1,4 @@
+export 'src/capture/inbox_batch.dart';
 export 'src/masking/sms_skeleton.dart' show maskSkeleton;
 export 'src/parsing/ecocash/ecocash_parser.dart';
 export 'src/parsing/parsed_sms.dart';

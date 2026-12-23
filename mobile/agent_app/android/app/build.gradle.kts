@@ -1,7 +1,24 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+// Debug builds only: the owner's second phone, as a test EcoCash sender.
+// The number lives only in the git-ignored android/local.properties.
+val floatwatchTestSender: String = run {
+    val props = Properties()
+    val file = rootProject.file("local.properties")
+    if (file.exists()) file.inputStream().use { props.load(it) }
+    val value = props.getProperty("floatwatch.testSender")?.trim().orEmpty()
+    if (value.isEmpty() || Regex("""^\+?[0-9]{6,15}$""").matches(value)) {
+        value
+    } else {
+        logger.warn("floatwatch.testSender is not + and digits; it is ignored")
+        ""
+    }
 }
 
 android {
@@ -29,11 +46,21 @@ android {
         versionName = flutter.versionName
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+        }
+        // Only the debug build accepts the test sender. Release and profile
+        // (which Flutter copies from debug) get an empty value.
+        configureEach {
+            val sender = if (name == "debug") floatwatchTestSender else ""
+            buildConfigField("String", "TEST_SENDER", "\"$sender\"")
         }
     }
 }
@@ -46,4 +73,8 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    implementation("androidx.work:work-runtime:2.12.0")
 }

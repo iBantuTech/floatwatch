@@ -4,7 +4,7 @@ A plain-English map of the system: what each part is, where it lives and how
 data moves through it. Keep it current: update it in any task that changes
 the structure.
 
-Last updated: Task 3 (masking), December 2026.
+Last updated: Task 4 (SMS capture), December 2026.
 
 ---
 
@@ -23,16 +23,21 @@ reconciliation.
 C:\dev\fw
 ├── mobile/                          Flutter pub workspace (root pubspec lists the three members)
 │   ├── agent_app/                   Agent app: runs on the line's company phone (Android only)
+│   │   ├── lib/                     Dart: the app start, the capture entry point and the debug screen (see section 6)
+│   │   └── android/app/src/main/
+│   │       └── kotlin/…/agent/      Kotlin: SMS receiver, capture job, inbox reader, saved state (see section 6)
 │   ├── owner_app/                   Owner app: for line owners (Android and iOS)
 │   └── packages/core/               floatwatch_core: shared code used by both apps
 │       ├── lib/
-│       │   ├── floatwatch_core.dart what the apps import: coreVersion(), the parser and maskSkeleton()
+│       │   ├── floatwatch_core.dart what the apps import: coreVersion(), the parser, maskSkeleton() and processInboxBatch()
 │       │   └── src/
+│       │       ├── capture/         turns a batch of inbox messages into counts (see section 6)
 │       │       ├── masking/         masked skeletons (see section 5)
 │       │       └── parsing/         the SMS parser (see section 4)
 │       │           └── ecocash/     the EcoCash provider
 │       └── test/
-│           ├── fixtures/            EcoCash test samples (see section 6)
+│           ├── capture/             batch processing tests
+│           ├── fixtures/            EcoCash test samples (see section 7)
 │           ├── masking/             masking tests
 │           ├── parsing/             parser tests
 │           ├── support/             test helpers (fixture loader, safe labels)
@@ -48,9 +53,9 @@ C:\dev\fw
 
 | Part | What it is | Today | Later |
 | --- | --- | --- | --- |
-| `agent_app` | Flutter + Kotlin app, id `tech.ibantu.floatwatch.agent`, Android only | starter app showing the core version | wakes on each SMS, keeps only EcoCash messages, parses them, queues the numbers for upload (from Task 4) |
+| `agent_app` | Flutter + Kotlin app, id `tech.ibantu.floatwatch.agent`, Android only | wakes on an EcoCash SMS and on app start, reads new EcoCash messages from the phone's inbox, parses them and keeps counts only, shown on a debug screen (Task 4) | stores the parsed numbers and skeletons, queues them for upload, real consent screen and pairing |
 | `owner_app` | Flutter app, id `tech.ibantu.floatwatch.owner`, Android and iOS | starter app showing the core version | each line's float, calculated cash, alerts, red flags, reconciliation, reports |
-| `floatwatch_core` | Shared package for both apps: parser, models, masking | masking function (Task 3); EcoCash parser and its result model (Task 2); test fixtures and their checks (Task 1) | — |
+| `floatwatch_core` | Shared package for both apps: parser, models, masking | inbox batch processing (Task 4); masking function (Task 3); EcoCash parser and its result model (Task 2); test fixtures and their checks (Task 1) | — |
 | `backend/supabase` | Supabase: Postgres, auth, row-level security, Edge Functions, scheduled jobs | local stack runs (CLI 3.6.0, ports 544xx) | tables and row-level security (Task 5); push alerts through Firebase Cloud Messaging (Phase 3) |
 
 `floatwatch_core` is a Flutter package for now (tests run with
@@ -134,7 +139,98 @@ stay in a skeleton.
 
 ---
 
-## 6. Test data (fixtures) and tests
+## 6. SMS capture (Agent app)
+
+Turns every new EcoCash message in the phone's inbox into parsed results,
+once each, even when the app is closed. Capture and catch-up are the same
+code path.
+
+How a message goes through:
+
+1. **Wake-up.** When an SMS arrives, Android wakes the receiver. It looks only
+   at the sender. If the sender is `+263164USD` (or the debug test sender), it
+   queues the capture job; otherwise it does nothing and logs nothing.
+   Opening the app also queues the job, to catch up on anything missed.
+2. **Job.** WorkManager runs one capture job at a time (`ecocash-capture`). A
+   job woken by an SMS waits 3 seconds first and looks again up to three
+   times, because the Messages app may not have saved the message yet.
+3. **Inbox read.** The job reads EcoCash messages not yet processed, up to
+   200 at a time: first any whose inbox id is old but whose time is new (a
+   reused id), in time order, then the rest in inbox id order, so a batch
+   cut at 200 never skips one. A message counts as new when its
+   inbox id is larger than the largest seen, or its time is later than the
+   latest seen, so a phone clock moved back cannot hide a message. Only
+   messages from the
+   accepted senders are asked for, compared ignoring capitals and spaces at
+   the ends (the same rule as the receiver), so messages from anyone else are
+   never read, except the debug test sender's (see below).
+4. **Dart.** The batch is handed, in memory, to Dart running with no screen.
+   `processInboxBatch` parses each message and returns counts by type and
+   the last reference. No text comes back. If Dart's count does not match
+   the batch, the run records `dart_failed`.
+5. **Save.** The position moves forward only after Dart has answered, and in
+   the same write as the totals. The position is worked out from the
+   messages read: the largest inbox id and, separately, the latest time.
+   If anything fails, or the inbox gives no
+   answer, the run records an error code and the same messages are read next
+   time. A save that does not reach the disk is recorded as `store_failed`
+   (but see the known limits).
+
+**The first run** (on a new install) starts after the largest inbox id and
+the latest time already in the inbox, both read together in one query, so
+old history is not imported. It then reads on from there like any other
+run. If the inbox cannot be read, the first run does not start; it tries
+again next time.
+
+| File | What it holds |
+| --- | --- |
+| `core: lib/src/capture/inbox_batch.dart` | `processInboxBatch`: a batch of inbox messages in, a summary of counts out. Pure Dart |
+| `agent_app: lib/capture_entry.dart` | The Dart entry point the job starts; passes each batch to `processInboxBatch` |
+| `agent_app: lib/debug_capture_screen.dart` | Debug screen: permission, last run, totals, last reference |
+| `agent_app: lib/main.dart` | Queues a catch-up on app start and shows the debug screen |
+| `SmsWakeReceiver.kt` | The receiver: checks the sender and queues the job |
+| `CaptureWorker.kt` | The job: reads the inbox, runs Dart, saves the result |
+| `InboxReader.kt` | Inbox queries: messages after a position, the newest position, a count |
+| `CaptureStore.kt` | What the app keeps between runs (see below) |
+| `SenderRules.kt` | The accepted senders |
+| `MainActivity.kt` | The SMS permission request and the debug screen's status |
+
+**Kept on the phone** (app-private storage, not backed up): the position
+(the largest inbox id and the latest time processed, kept separately),
+totals by type, the last
+reference, and the last run's time, trigger, count and error code. **Never
+kept:** message text, names, numbers or amounts.
+
+**Logs** hold only counts, inbox ids, triggers, times and error codes.
+
+**The debug test sender.** A debug build also accepts one test phone number,
+read from the git-ignored `local.properties`. In a debug build, every message
+from that number is read in memory, personal ones included, so use a phone
+that only sends test messages. A release build has none.
+
+**Known limits:**
+
+- After a force-stop, Android wakes nothing until the app is opened; the next
+  app start catches up.
+- Duplicates are caught only within one batch until transactions are stored.
+- If a save fails after Android has already taken it into the app's memory,
+  a later save can still write it, so that batch may not be read again.
+  Today only counts are affected. The transaction store must save the
+  position in the same database transaction as the transactions.
+- A batch can go over 200 messages only when messages share the same
+  millisecond.
+- A message already in the inbox when the first run sets its start counts
+  as old history, even the one that woke it. Setting the start at consent
+  or pairing is for the planner.
+- A message with a reused inbox id is caught by its time only. It can still
+  be missed if the phone's clock was moved back, or if a message just read
+  is deleted and its id reused within the same millisecond.
+- An unknown message is counted, but its skeleton is not kept yet.
+- Tested on Android 10 only (the Samsung); Android 13+ is Task 4b.
+
+---
+
+## 7. Test data (fixtures) and tests
 
 All under `mobile/packages/core/test/`:
 
@@ -153,6 +249,7 @@ All under `mobile/packages/core/test/`:
 | `parsing/money_text_test.dart` | Money text to cents |
 | `masking/skeleton_allowlist_test.dart` | Checks the approved words, including that none is a common given name |
 | `masking/sms_skeleton_test.dart` | Checks that no name, real digit or unapproved word survives in a skeleton, for every fixture and for broken input |
+| `capture/inbox_batch_test.dart` | Batch processing: senders, order, duplicates, counts, and that no text leaks into the summary |
 
 Each fixture pairs an SMS text with the result the parser must produce.
 Public fixtures use only the reserved fake ranges: customer numbers
@@ -160,11 +257,11 @@ Public fixtures use only the reserved fake ranges: customer numbers
 
 ---
 
-## 7. How data flows
+## 8. How data flows
 
 1. EcoCash sends an SMS to the line's company phone. *(EcoCash)*
-2. Android wakes the Agent app, which keeps only messages from `+263164USD`. *(Task 4)*
-3. The parser in `floatwatch_core` turns the text into numbers, then the text, customer names and customer numbers are thrown away. *(parser built in Task 2; connected to the Agent app in Task 4)*
+2. Android wakes the Agent app, which reads only messages from `+263164USD` from the inbox (see section 6). *(built in Task 4)*
+3. The parser in `floatwatch_core` turns the text into numbers, then the text, customer names and customer numbers are thrown away. *(parser built in Task 2; connected to the Agent app in Task 4, which keeps counts only)*
    For a message the parser does not recognise, the app also keeps a masked skeleton. *(function built in Task 3; not connected yet)*
 4. The parsed numbers wait in a queue on the phone, then upload to Supabase; each transaction reference is stored only once. *(Task 5)*
 5. Supabase keeps each owner's lines separate (row-level security) and works out float and calculated cash. *(Task 5 and later)*
@@ -175,22 +272,25 @@ by the worker.
 
 ---
 
-## 8. Status today
+## 9. Status today
 
 **Built:**
 
 - environment: Flutter workspace, both starter apps, `floatwatch_core`, and the local Supabase stack;
 - Task 1: fixture format, invented public samples for all seven known types plus unknowns and one sequence, fixture checks, and the masking guide;
 - Task 2: the EcoCash parser, tested against every fixture;
-- Task 3: masked skeletons, and the narrower rule for an unknown message's balance. No app uses the parser or the masking yet.
+- Task 3: masked skeletons, and the narrower rule for an unknown message's balance;
+- Task 4: SMS wake-up and inbox capture in the Agent app, passing all nine device tests on the Samsung (Android 10). The app uses the parser; the masking is not connected yet.
 
-**Not built yet:** SMS receiver, tables, alerts and reports.
+**Not built yet:** storing transactions and skeletons on the phone, upload,
+tables, alerts and reports, and testing on Android 13+ (Task 4b).
 
 ---
 
-## 9. Rules that hold everywhere
+## 10. Rules that hold everywhere
 
 - **Money is whole cents** (an integer). USD 1,040.00 is `104000`.
 - **No real data** in the repository. Real samples stay in git-ignored
   `private/` folders.
 - **Customer names and numbers are never stored or uploaded.**
+- **No message text in logs or on disk.**
