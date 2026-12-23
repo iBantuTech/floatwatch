@@ -37,6 +37,12 @@ const Map<String, Object?> _afterCapture = {
   'last_capture_at': 1795000000000,
 };
 
+/// As [_beforePermission], but with no test sender (as in a release build).
+final Map<String, Object?> _noTestSender = {
+  ..._beforePermission,
+  'test_sender_set': false,
+};
+
 /// Answers `getStatus` with [status], or fails when [status] is null.
 void _fakeStatus(Map<String, Object?>? status) {
   TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -70,6 +76,7 @@ void main() {
     await tester.pumpWidget(const MyApp());
     await tester.pumpAndSettle();
 
+    await tester.scrollUntilVisible(find.text('CI261118.1849.T1000001'), 200);
     expect(find.text('CI261118.1849.T1000001'), findsOneWidget);
     expect(find.textContaining('cash_in_present'), findsOneWidget);
     expect(find.text('Allow SMS access'), findsNothing);
@@ -82,5 +89,22 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Status unavailable'), findsOneWidget);
+  });
+
+  testWidgets('a test sender built in: the warning is shown', (tester) async {
+    _fakeStatus(_beforePermission);
+    await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
+
+    expect(find.text(testSenderWarning), findsOneWidget);
+  });
+
+  testWidgets('no test sender: no warning', (tester) async {
+    _fakeStatus(_noTestSender);
+    await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
+
+    expect(find.text(testSenderWarning), findsNothing);
+    expect(find.text('Allow SMS access'), findsOneWidget);
   });
 }

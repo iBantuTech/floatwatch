@@ -8,6 +8,11 @@ import 'package:material_ui/material_ui.dart';
 /// Answered by MainActivity.kt while the app is open.
 const MethodChannel statusChannel = MethodChannel('floatwatch/status');
 
+/// Shown when a debug build has a test sender built in.
+const String testSenderWarning =
+    'Debug build: messages from the built-in test number are read too, '
+    'personal ones included. Use a phone that only sends test messages.';
+
 class DebugCaptureScreen extends StatefulWidget {
   const DebugCaptureScreen({super.key});
 
@@ -108,6 +113,13 @@ class _DebugCaptureScreenState extends State<DebugCaptureScreen> {
     final lastError = status['last_error'];
 
     return [
+      // The opening sentence describes the real app; in a debug build with
+      // a test sender it is not the whole truth, so say so before access
+      // is granted, and keep saying it after.
+      if (status['test_sender_set'] == true) ...[
+        const Text(testSenderWarning),
+        const SizedBox(height: 16),
+      ],
       if (!granted) ...[
         FilledButton(
           onPressed: _requestPermission,
