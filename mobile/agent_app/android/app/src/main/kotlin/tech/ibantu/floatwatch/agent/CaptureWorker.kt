@@ -41,6 +41,10 @@ import kotlinx.coroutines.withTimeout
  * messages are read next time. A save that does not reach the disk is
  * recorded as `store_failed`.
  *
+ * At the end of every run that is not stopped, and that has SMS permission,
+ * it also runs the deleted-message check ([ArrivalCheckWorker.check]), which
+ * never changes this run's result or status.
+ *
  * Logs hold counts, inbox ids, times and error codes only: never message
  * text, senders, references or exception messages.
  */
@@ -56,6 +60,12 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
 
     private var engine: FlutterEngine? = null
     private var channel: MethodChannel? = null
+
+    /**
+     * The inbox id and time of every message this run has read and saved,
+     * for the deleted-message check. Numbers only, in memory, never stored.
+     */
+    private val savedThisRun = ArrayList<ArrivalMatcher.InboxDate>()
 
     override suspend fun doWork(): Result {
         val trigger = inputData.getString(KEY_TRIGGER) ?: CaptureStore.TRIGGER_APP_START
@@ -129,6 +139,7 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
                 }
                 batches++
                 received = runSoFar
+                rows.mapTo(savedThisRun) { ArrivalMatcher.InboxDate(it.inboxId, it.dateMillis) }
                 Log.i(
                     TAG,
                     "batch $batches: received=${rows.size} parsed=${summary["parsed"]} " +
@@ -166,6 +177,7 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
                 "run done: trigger=$trigger batches=$batches received=$received " +
                     "ms=${System.currentTimeMillis() - started}",
             )
+            ArrivalCheckWorker.check(applicationContext, trigger, savedThisRun)
             return Result.success()
         } catch (e: SecurityException) {
             return fail(store, trigger, CaptureStore.ERROR_NO_PERMISSION, received)
@@ -196,10 +208,15 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
      * or app start reads the same messages again. If even this status cannot
      * be saved, storage is broken and a retry would not help.
      * [runReceived] is what this run had already saved before failing.
+     * The deleted-message check still runs, unless SMS permission is missing,
+     * since the inbox may be readable even when Dart or the store failed.
      */
     private fun fail(store: CaptureStore, trigger: String, code: String, runReceived: Long): Result {
         store.recordFailure(trigger, code, System.currentTimeMillis(), runReceived)
         Log.w(TAG, "run failed: trigger=$trigger error=$code")
+        if (code != CaptureStore.ERROR_NO_PERMISSION) {
+            ArrivalCheckWorker.check(applicationContext, trigger, savedThisRun)
+        }
         return Result.success()
     }
 
@@ -295,7 +312,7 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
 
     companion object {
         private const val TAG = "FloatWatchCapture"
-        private const val WORK_NAME = "ecocash-capture"
+        const val WORK_NAME = "ecocash-capture"
         private const val KEY_TRIGGER = "trigger"
 
         const val CHANNEL = "floatwatch/capture"

@@ -4,7 +4,7 @@ A plain-English map of the system: what each part is, where it lives and how
 data moves through it. Keep it current: update it in any task that changes
 the structure.
 
-Last updated: Task 4 (SMS capture), December 2026.
+Last updated: Task 4.5 (deleted-message check), December 2026.
 
 ---
 
@@ -24,8 +24,10 @@ C:\dev\fw
 ├── mobile/                          Flutter pub workspace (root pubspec lists the three members)
 │   ├── agent_app/                   Agent app: runs on the line's company phone (Android only)
 │   │   ├── lib/                     Dart: the app start, the capture entry point and the debug screen (see section 6)
-│   │   └── android/app/src/main/
-│   │       └── kotlin/…/agent/      Kotlin: SMS receiver, capture job, inbox reader, saved state (see section 6)
+│   │   ├── test/                    Dart: debug screen tests
+│   │   └── android/app/src/
+│   │       ├── main/kotlin/…/agent/ Kotlin: SMS receiver, capture job, inbox reader, saved state, deleted-message check (see section 6)
+│   │       └── test/kotlin/…/agent/ Kotlin unit tests, run on the computer (the arrival matcher)
 │   ├── owner_app/                   Owner app: for line owners (Android and iOS)
 │   └── packages/core/               floatwatch_core: shared code used by both apps
 │       ├── lib/
@@ -53,7 +55,7 @@ C:\dev\fw
 
 | Part | What it is | Today | Later |
 | --- | --- | --- | --- |
-| `agent_app` | Flutter + Kotlin app, id `tech.ibantu.floatwatch.agent`, Android only | wakes on an EcoCash SMS and on app start, reads new EcoCash messages from the phone's inbox, parses them and keeps counts only, shown on a debug screen (Task 4) | stores the parsed numbers and skeletons, queues them for upload, real consent screen and pairing |
+| `agent_app` | Flutter + Kotlin app, id `tech.ibantu.floatwatch.agent`, Android only | wakes on an EcoCash SMS and on app start, reads new EcoCash messages from the phone's inbox, parses them and keeps counts only, shown on a debug screen (Task 4); flags an EcoCash message deleted before it was read (Task 4.5) | stores the parsed numbers and skeletons, queues them for upload, real consent screen and pairing |
 | `owner_app` | Flutter app, id `tech.ibantu.floatwatch.owner`, Android and iOS | starter app showing the core version | each line's float, calculated cash, alerts, red flags, reconciliation, reports |
 | `floatwatch_core` | Shared package for both apps: parser, models, masking | inbox batch processing (Task 4); masking function (Task 3); EcoCash parser and its result model (Task 2); test fixtures and their checks (Task 1) | — |
 | `backend/supabase` | Supabase: Postgres, auth, row-level security, Edge Functions, scheduled jobs | local stack runs (CLI 3.6.0, ports 544xx) | tables and row-level security (Task 5); push alerts through Firebase Cloud Messaging (Phase 3) |
@@ -186,20 +188,28 @@ again next time.
 | --- | --- |
 | `core: lib/src/capture/inbox_batch.dart` | `processInboxBatch`: a batch of inbox messages in, a summary of counts out. Pure Dart |
 | `agent_app: lib/capture_entry.dart` | The Dart entry point the job starts; passes each batch to `processInboxBatch` |
-| `agent_app: lib/debug_capture_screen.dart` | Debug screen: permission, last run, totals, last reference |
+| `agent_app: lib/debug_capture_screen.dart` | Debug screen: permission, last run, totals, last reference, the deleted-message check. Refreshes itself when a background job changes |
 | `agent_app: lib/main.dart` | Queues a catch-up on app start and shows the debug screen |
-| `SmsWakeReceiver.kt` | The receiver: checks the sender and queues the job |
-| `CaptureWorker.kt` | The job: reads the inbox, runs Dart, saves the result |
-| `InboxReader.kt` | Inbox queries: messages after a position, the newest position, a count |
-| `CaptureStore.kt` | What the app keeps between runs (see below) |
+| `agent_app: test/arrival_lines_test.dart` | Tests the debug screen's deleted-message lines and its self-refresh |
+| `SmsWakeReceiver.kt` | The receiver: checks the sender, queues the job, records the arrival time and queues the delayed check |
+| `CaptureWorker.kt` | The job: reads the inbox, runs Dart, saves the result, then runs the deleted-message check |
+| `InboxReader.kt` | Inbox queries: messages after a position, the newest position, a count, and the ids and times since a moment (for the check) |
+| `CaptureStore.kt` | What the app keeps between runs (see below); the status is read as one snapshot |
+| `ArrivalMatcher.kt` | The deleted-message check's decision: matches arrival times to inbox messages. Pure Kotlin, numbers only |
+| `ArrivalCheckWorker.kt` | Runs the check, after each capture run and 150 s after the latest arrival |
+| `ArrivalMatcherTest.kt` | 14 unit tests for the matcher (`.\gradlew.bat testDebugUnitTest` in `agent_app\android`) |
 | `SenderRules.kt` | The accepted senders |
-| `MainActivity.kt` | The SMS permission request and the debug screen's status |
+| `MainActivity.kt` | The SMS permission request, the debug screen's status, and `statusChanged` when a background job changes |
 
 **Kept on the phone** (app-private storage, not backed up): the position
 (the largest inbox id and the latest time processed, kept separately),
 totals by type, the last
-reference, and the last run's time, trigger, count and error code. **Never
-kept:** message text, names, numbers or amounts.
+reference, and the last run's time, trigger, count and error code. For the
+deleted-message check: up to 500 arrival times still waiting to be judged,
+up to 500 recent matched pairs (inbox id and inbox time), the count of
+messages deleted before reading, the arrival time of the last one, and how
+many arrivals were dropped because the list was full. **Never kept:**
+message text, names, numbers or amounts.
 
 **Logs** hold only counts, inbox ids, triggers, times and error codes.
 
@@ -227,6 +237,62 @@ that only sends test messages. A release build has none.
   is deleted and its id reused within the same millisecond.
 - An unknown message is counted, but its skeleton is not kept yet.
 - Tested on Android 10 only (the Samsung); Android 13+ is Task 4b.
+
+### The deleted-message check
+
+Finds an EcoCash message that arrived but was deleted before FloatWatch could
+read it, and shows it on the debug screen with its arrival time.
+
+1. **Arrival.** When the receiver accepts an SMS, it records the arrival
+   time (a number, nothing else) and queues a check for 150 seconds later.
+   Each new arrival moves that check back, so it runs after the latest one.
+2. **Check.** At the end of every capture run, and in the delayed check, the
+   app reads only the ids and times of EcoCash messages in the inbox (never
+   the address or the text). A capture run also counts the messages it has
+   just read and saved as found, even if they were deleted since.
+3. **Match.** Oldest arrival first, each takes the earliest free inbox
+   message within 60 seconds of it. A message matched once is never used
+   again.
+4. **Judge.** A matched arrival is done. An unmatched one waits up to 2
+   minutes, since the Messages app may still be saving it. After that it
+   counts as **deleted before reading**.
+
+**Not covered:** a message deleted from the inbox after FloatWatch has read
+it. Its numbers are already captured.
+
+**Known limits (deleted-message check):**
+
+- After a force-stop, Android sends no SMS broadcast, so no arrival is
+  recorded and a deletion goes unseen (device test 5).
+- Waiting arrivals survive a reboot but are lost on uninstall or clear data.
+  After a reboot they are judged by the delayed check, the next SMS or the
+  next app start.
+- A broadcast Android sends twice (after a crash or reboot) records two
+  arrivals for one message, so one is flagged by mistake.
+- With two messages close together, "last at" may show the other message's
+  time; the count is right.
+- After the phone's clock is moved back, an arrival "in the future" waits
+  until the clock catches up.
+- A capture run stopped by Android skips its own check. A message it had read
+  and that is then deleted can be flagged by the delayed check.
+- If a capture run starts more than about 2 minutes after the arrival (seen
+  twice on the Samsung, 33 s and 3 min late), the delayed check can run
+  while it is part-way. A message that run read and that is then deleted can
+  be flagged.
+- A message with no recorded arrival (for example one that came while the
+  app was force-stopped) can stand in for a deleted one within 60 seconds.
+  That misses a flag; it never raises a false one.
+- If EcoCash's stored address does not match the accepted sender, every
+  message looks deleted. A flood of flags means an address mismatch (a Task
+  4b check).
+- The debug screen refreshes itself only while it is visible; there is no
+  timer.
+- An inbox message is its id and its time together. Android can give a new
+  message the id of a deleted one; with its new time it is a new message
+  and can still be matched.
+- The receiver writes each arrival with a synchronous save (`commit()`) on
+  purpose, so it is on disk before Android can stop the app. The file holds
+  at most 500 numbers, well inside a receiver's time limit.
 
 ---
 
@@ -280,7 +346,8 @@ by the worker.
 - Task 1: fixture format, invented public samples for all seven known types plus unknowns and one sequence, fixture checks, and the masking guide;
 - Task 2: the EcoCash parser, tested against every fixture;
 - Task 3: masked skeletons, and the narrower rule for an unknown message's balance;
-- Task 4: SMS wake-up and inbox capture in the Agent app, passing all nine device tests on the Samsung (Android 10). The app uses the parser; the masking is not connected yet.
+- Task 4: SMS wake-up and inbox capture in the Agent app, passing all nine device tests on the Samsung (Android 10). The app uses the parser; the masking is not connected yet;
+- Task 4.5: the deleted-message check and the debug screen's self-refresh, passing the device tests on the Samsung (Android 10).
 
 **Not built yet:** storing transactions and skeletons on the phone, upload,
 tables, alerts and reports, and testing on Android 13+ (Task 4b).

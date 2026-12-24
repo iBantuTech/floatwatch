@@ -2,15 +2,17 @@ package tech.ibantu.floatwatch.agent
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
  * The inbox position and the capture status, in app-private
  * SharedPreferences (a small key-value file only this app can read).
  *
- * Holds counts, times, a trigger, an error code and the last reference.
- * Never message content. Writes use commit(), so the job reports success
- * only once the values are on disk.
+ * Holds counts, times, a trigger, an error code and the last reference,
+ * plus, for the deleted-message check, SMS arrival times and the ids and
+ * times of inbox messages already matched. Never message content. Writes
+ * use commit(), so the job reports success only once the values are on disk.
  */
 class CaptureStore(context: Context) {
 
@@ -106,45 +108,132 @@ class CaptureStore(context: Context) {
             .putString(K_LAST_ERROR, errorCode)
             .commit()
 
-    /** Everything above, for the debug screen. Absent values are null. */
-    fun status(): Map<String, Any?> {
-        val position = position()
-        return mapOf(
-            "has_position" to (position != null),
-            "position_date_millis" to position?.dateMillis,
-            "position_inbox_id" to position?.inboxId,
-            "total_received" to prefs.getLong(K_TOTAL_RECEIVED, 0L),
-            "total_parsed" to prefs.getLong(K_TOTAL_PARSED, 0L),
-            "total_unknown" to prefs.getLong(K_TOTAL_UNKNOWN, 0L),
-            "total_duplicates" to prefs.getLong(K_TOTAL_DUPLICATES, 0L),
-            "total_by_type" to byTypeTotals(),
-            "last_run_at" to longOrNull(K_LAST_RUN_AT),
-            "last_run_trigger" to prefs.getString(K_LAST_RUN_TRIGGER, null),
-            "last_run_received" to longOrNull(K_LAST_RUN_RECEIVED),
-            "last_error" to prefs.getString(K_LAST_ERROR, null),
-            "last_reference" to prefs.getString(K_LAST_REFERENCE, null),
-            "last_capture_at" to longOrNull(K_LAST_CAPTURE_AT),
+    /** The pending arrivals and the recently matched inbox messages, read together. */
+    data class ArrivalSnapshot(
+        val pending: List<Long>,
+        val recentMatches: List<ArrivalMatcher.InboxDate>,
+    )
+
+    /**
+     * Records that an SMS from an accepted sender arrived at [timeMillis].
+     * Only the time is kept. The list holds at most [MAX_PENDING_ARRIVALS];
+     * beyond that the oldest are dropped and counted in `arrivals_overflow`.
+     */
+    fun recordArrival(timeMillis: Long): Boolean = synchronized(ARRIVALS_LOCK) {
+        if (timeMillis <= 0L) return@synchronized false
+        val times = (readTimes(prefs.getString(K_PENDING_ARRIVALS, null)) + timeMillis).sorted()
+        val dropped = (times.size - MAX_PENDING_ARRIVALS).coerceAtLeast(0)
+        val edit = prefs.edit().putString(K_PENDING_ARRIVALS, timesJson(times.drop(dropped)))
+        if (dropped > 0) {
+            edit.putLong(K_ARRIVALS_OVERFLOW, prefs.getLong(K_ARRIVALS_OVERFLOW, 0L) + dropped)
+        }
+        edit.commit()
+    }
+
+    /** What the check needs, from one consistent state. */
+    fun arrivalSnapshot(): ArrivalSnapshot = synchronized(ARRIVALS_LOCK) {
+        ArrivalSnapshot(
+            pending = readTimes(prefs.getString(K_PENDING_ARRIVALS, null)),
+            recentMatches = readMatches(prefs.getString(K_RECENT_MATCHES, null)),
         )
     }
 
-    private fun longOrNull(key: String): Long? =
-        if (prefs.contains(key)) prefs.getLong(key, 0L) else null
+    /**
+     * Saves a check's [result], judged at [now], in one write.
+     *
+     * Removes from the current list only the arrivals the check judged (one
+     * copy each), so an arrival recorded during the check stays. A deletion
+     * is counted only for an arrival actually removed here, so the same
+     * arrival is never counted twice. The matched inbox messages join
+     * `recent_matches`, which drops pairs too old to match any arrival still
+     * to be judged and keeps at most [MAX_RECENT_MATCHES].
+     */
+    fun resolveArrivals(result: ArrivalMatcher.Result, now: Long): Boolean =
+        synchronized(ARRIVALS_LOCK) {
+            val remaining = readTimes(prefs.getString(K_PENDING_ARRIVALS, null)).toMutableList()
+            for (match in result.matched) remaining.remove(match.arrivalMillis)
 
-    private fun byTypeTotals(): Map<String, Long> {
-        val json = readByType()
+            var deletedNow = 0L
+            var latestDeleted = Long.MIN_VALUE
+            for (arrival in result.deleted) {
+                if (remaining.remove(arrival)) {
+                    deletedNow++
+                    latestDeleted = maxOf(latestDeleted, arrival)
+                }
+            }
+
+            // A message is its id and its time together: a reused id with a
+            // new time is a different message, so both pairs are kept.
+            val matches = (
+                result.matched.map { it.inbox } +
+                    readMatches(prefs.getString(K_RECENT_MATCHES, null))
+                ).distinct()
+            val floor = minOf(remaining.minOrNull() ?: now, now) - ArrivalMatcher.GRACE_MS
+            val keptMatches = matches
+                .filter { it.dateMillis >= floor }
+                .sortedBy { it.dateMillis }
+                .takeLast(MAX_RECENT_MATCHES)
+
+            val edit = prefs.edit()
+                .putString(K_PENDING_ARRIVALS, timesJson(remaining))
+                .putString(K_RECENT_MATCHES, matchesJson(keptMatches))
+            if (deletedNow > 0) {
+                edit.putLong(K_DELETED_BEFORE_READ, prefs.getLong(K_DELETED_BEFORE_READ, 0L) + deletedNow)
+                    .putLong(
+                        K_LAST_DELETED_ARRIVAL_AT,
+                        maxOf(latestDeleted, prefs.getLong(K_LAST_DELETED_ARRIVAL_AT, Long.MIN_VALUE)),
+                    )
+            }
+            edit.commit()
+        }
+
+    /**
+     * Everything above, for the debug screen. Absent values are null. Every
+     * value comes from one copy of the file, so the screen never pairs values
+     * from two different saves. Arrival times are given as a count only.
+     */
+    fun status(): Map<String, Any?> {
+        val all = prefs.all
+        fun long(key: String): Long? = all[key] as? Long
+        fun string(key: String): String? = all[key] as? String
+        val hasPosition = all[K_POSITION_SET] == true
+        return mapOf(
+            "has_position" to hasPosition,
+            "position_date_millis" to if (hasPosition) long(K_POSITION_DATE) ?: 0L else null,
+            "position_inbox_id" to if (hasPosition) long(K_POSITION_ID) ?: 0L else null,
+            "total_received" to (long(K_TOTAL_RECEIVED) ?: 0L),
+            "total_parsed" to (long(K_TOTAL_PARSED) ?: 0L),
+            "total_unknown" to (long(K_TOTAL_UNKNOWN) ?: 0L),
+            "total_duplicates" to (long(K_TOTAL_DUPLICATES) ?: 0L),
+            "total_by_type" to byTypeTotals(string(K_TOTAL_BY_TYPE)),
+            "last_run_at" to long(K_LAST_RUN_AT),
+            "last_run_trigger" to string(K_LAST_RUN_TRIGGER),
+            "last_run_received" to long(K_LAST_RUN_RECEIVED),
+            "last_error" to string(K_LAST_ERROR),
+            "last_reference" to string(K_LAST_REFERENCE),
+            "last_capture_at" to long(K_LAST_CAPTURE_AT),
+            "pending_arrivals" to readTimes(string(K_PENDING_ARRIVALS)).size.toLong(),
+            "deleted_before_read" to (long(K_DELETED_BEFORE_READ) ?: 0L),
+            "last_deleted_arrival_at" to long(K_LAST_DELETED_ARRIVAL_AT),
+            "arrivals_overflow" to (long(K_ARRIVALS_OVERFLOW) ?: 0L),
+        )
+    }
+
+    private fun byTypeTotals(stored: String?): Map<String, Long> {
+        val json = readByType(stored)
         return json.keys().asSequence().associateWith { json.optLong(it, 0L) }
     }
 
-    private fun readByType(): JSONObject =
+    private fun readByType(stored: String?): JSONObject =
         try {
-            JSONObject(prefs.getString(K_TOTAL_BY_TYPE, null) ?: "{}")
+            JSONObject(stored ?: "{}")
         } catch (e: org.json.JSONException) {
             JSONObject()
         }
 
     /** Adds this run's counts per type. Only type names (snake_case) are kept. */
     private fun mergedByType(value: Any?): String {
-        val totals = readByType()
+        val totals = readByType(prefs.getString(K_TOTAL_BY_TYPE, null))
         if (value is Map<*, *>) {
             for ((key, n) in value) {
                 if (key !is String || !TYPE_NAME.matches(key)) continue
@@ -181,9 +270,55 @@ class CaptureStore(context: Context) {
         private const val K_LAST_ERROR = "last_error"
         private const val K_LAST_REFERENCE = "last_reference"
         private const val K_LAST_CAPTURE_AT = "last_capture_at"
+        private const val K_PENDING_ARRIVALS = "pending_arrivals"
+        private const val K_RECENT_MATCHES = "recent_matches"
+        private const val K_DELETED_BEFORE_READ = "deleted_before_read"
+        private const val K_LAST_DELETED_ARRIVAL_AT = "last_deleted_arrival_at"
+        private const val K_ARRIVALS_OVERFLOW = "arrivals_overflow"
+
+        const val MAX_PENDING_ARRIVALS = 500
+        const val MAX_RECENT_MATCHES = 500
+
+        /**
+         * Guards every read-change-write of the arrival values. The receiver
+         * and the workers run in this one app process, so this lock keeps an
+         * arrival recorded during a check from being lost.
+         */
+        private val ARRIVALS_LOCK = Any()
 
         private val REFERENCE = Regex("""^[A-Z]{2}\d{6}\.\d{4}\.T\d{7}$""")
         private val TYPE_NAME = Regex("""^[a-z_]{1,40}$""")
+
+        /** Stored arrival times, oldest first; anything damaged or not above 0 is left out. */
+        private fun readTimes(stored: String?): List<Long> =
+            try {
+                val json = JSONArray(stored ?: "[]")
+                (0 until json.length()).map { json.optLong(it, 0L) }.filter { it > 0L }.sorted()
+            } catch (e: org.json.JSONException) {
+                emptyList()
+            }
+
+        private fun timesJson(times: List<Long>): String = JSONArray(times).toString()
+
+        /** Stored `[inbox id, inbox time]` pairs; anything damaged or not above 0 is left out. */
+        private fun readMatches(stored: String?): List<ArrivalMatcher.InboxDate> =
+            try {
+                val json = JSONArray(stored ?: "[]")
+                (0 until json.length()).mapNotNull { i ->
+                    val pair = json.optJSONArray(i) ?: return@mapNotNull null
+                    val id = pair.optLong(0, 0L)
+                    val date = pair.optLong(1, 0L)
+                    if (id > 0L && date > 0L) ArrivalMatcher.InboxDate(id, date) else null
+                }
+            } catch (e: org.json.JSONException) {
+                emptyList()
+            }
+
+        private fun matchesJson(matches: List<ArrivalMatcher.InboxDate>): String {
+            val json = JSONArray()
+            for (m in matches) json.put(JSONArray().put(m.inboxId).put(m.dateMillis))
+            return json.toString()
+        }
 
         /** Dart ints arrive as Int or Long. */
         private fun number(value: Any?): Long? = (value as? Number)?.toLong()
