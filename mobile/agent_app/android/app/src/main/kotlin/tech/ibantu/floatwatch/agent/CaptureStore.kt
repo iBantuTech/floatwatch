@@ -51,7 +51,8 @@ class CaptureStore(context: Context) {
      * the last run's count. [savedRows] are the inbox ids and times of the
      * rows just processed: they join `captured_rows` in the same write, so
      * the deleted-message check can prove they were read even if they are
-     * deleted later.
+     * deleted later. Captured rows are dropped only when no arrival still
+     * to judge could need them, never to save space.
      */
     fun recordSuccess(
         trigger: String,
@@ -65,10 +66,11 @@ class CaptureStore(context: Context) {
         val edit = prefs.edit()
 
         if (savedRows.isNotEmpty()) {
+            val floor = proofFloor(readTimes(prefs.getString(K_PENDING_ARRIVALS, null)), now)
             val rows = (readRows(prefs.getString(K_CAPTURED_ROWS, null)) + savedRows)
                 .distinct()
+                .filter { it.dateMillis >= floor }
                 .sortedBy { it.dateMillis }
-                .takeLast(MAX_CAPTURED_ROWS)
             edit.putString(K_CAPTURED_ROWS, rowsJson(rows))
         }
 
@@ -121,17 +123,6 @@ class CaptureStore(context: Context) {
             .commit()
 
     /**
-     * What the check needs, read together: the arrivals still to judge, the
-     * rows capture has saved and not yet used to close an arrival, and the
-     * capture position (null before the first run).
-     */
-    data class ArrivalSnapshot(
-        val pending: List<Long>,
-        val captured: List<ArrivalMatcher.InboxDate>,
-        val position: Position?,
-    )
-
-    /**
      * Records that an SMS from an accepted sender arrived at [timeMillis].
      * Only the time is kept. The list holds at most [MAX_PENDING_ARRIVALS];
      * beyond that the oldest are dropped and counted in `arrivals_overflow`.
@@ -147,62 +138,67 @@ class CaptureStore(context: Context) {
         edit.commit()
     }
 
-    /** What the check needs, from one consistent state. */
-    fun arrivalSnapshot(): ArrivalSnapshot = synchronized(ARRIVALS_LOCK) {
-        ArrivalSnapshot(
-            pending = readTimes(prefs.getString(K_PENDING_ARRIVALS, null)),
-            captured = readRows(prefs.getString(K_CAPTURED_ROWS, null)),
-            position = position(),
-        )
+    /** The oldest arrival still to judge, or null when there is none. */
+    fun oldestPending(): Long? = synchronized(ARRIVALS_LOCK) {
+        readTimes(prefs.getString(K_PENDING_ARRIVALS, null)).firstOrNull()
     }
 
     /**
-     * Saves a check's [result], judged at [now], in one write.
+     * Judges every arrival still to judge, at [now], and saves the verdicts,
+     * all in one locked step. [inbox] holds the ids and times of the inbox
+     * messages the check has just read.
      *
-     * Removes from the current list only the arrivals the check closed or
-     * judged deleted (one copy each), so an arrival recorded during the check
-     * stays, and waiting and pending arrivals stay. A deletion is counted
-     * only for an arrival actually removed here, so the same arrival is never
-     * counted twice. Each captured row that closed an arrival is used up, so
-     * it can never close another. Captured rows too old to close any arrival
-     * still to be judged are dropped.
+     * The arrivals, the captured rows and the position are read here, under
+     * the same lock capture saves under, so a batch saved after [inbox] was
+     * read still counts as proof, and every verdict applies to exactly the
+     * list it was made on. A row in [inbox] deleted since can only keep an
+     * arrival waiting, never flag it.
+     *
+     * Closed and deleted arrivals are removed; waiting and pending ones stay.
+     * Each captured row that closed an arrival is used up. Captured rows no
+     * arrival still to judge could need are dropped. Returns the verdicts, or
+     * null when the save did not reach the disk (nothing is changed then).
      */
-    fun resolveArrivals(result: ArrivalMatcher.Result, now: Long): Boolean =
+    fun judgeArrivals(inbox: List<ArrivalMatcher.InboxDate>, now: Long): ArrivalMatcher.Result? =
         synchronized(ARRIVALS_LOCK) {
-            val remaining = readTimes(prefs.getString(K_PENDING_ARRIVALS, null)).toMutableList()
-            val captured = readRows(prefs.getString(K_CAPTURED_ROWS, null)).toMutableList()
+            val pending = readTimes(prefs.getString(K_PENDING_ARRIVALS, null))
+            val captured = readRows(prefs.getString(K_CAPTURED_ROWS, null))
+            val position = position()
+
+            // Rows capture has not reached: past either mark of the position,
+            // the same rule capture reads by. Before the first run there is
+            // no position, so none is reached.
+            val notYetCaptured = if (position == null) {
+                inbox
+            } else {
+                inbox.filter { it.inboxId > position.inboxId || it.dateMillis > position.dateMillis }
+            }
+            val result = ArrivalMatcher.match(pending, captured, notYetCaptured, now)
+
+            val remaining = pending.toMutableList()
+            val capturedLeft = captured.toMutableList()
             for (match in result.matched) {
                 remaining.remove(match.arrivalMillis)
-                captured.remove(match.captured)
+                capturedLeft.remove(match.captured)
             }
+            for (arrival in result.deleted) remaining.remove(arrival)
 
-            var deletedNow = 0L
-            var latestDeleted = Long.MIN_VALUE
-            for (arrival in result.deleted) {
-                if (remaining.remove(arrival)) {
-                    deletedNow++
-                    latestDeleted = maxOf(latestDeleted, arrival)
-                }
-            }
-
-            // A row older than this cannot be within the window of any
-            // arrival still to judge, nor of one recorded from now on.
-            val floor = minOf(remaining.minOrNull() ?: now, now) - ArrivalMatcher.GRACE_MS
-            val keptCaptured = captured.filter { it.dateMillis >= floor }
-
+            val floor = proofFloor(remaining, now)
             val edit = prefs.edit()
                 .putString(K_PENDING_ARRIVALS, timesJson(remaining))
-                .putString(K_CAPTURED_ROWS, rowsJson(keptCaptured))
+                .putString(K_CAPTURED_ROWS, rowsJson(capturedLeft.filter { it.dateMillis >= floor }))
                 // Left by an earlier build of this branch; no longer used.
                 .remove(K_RECENT_MATCHES)
-            if (deletedNow > 0) {
-                edit.putLong(K_DELETED_BEFORE_READ, prefs.getLong(K_DELETED_BEFORE_READ, 0L) + deletedNow)
-                    .putLong(
-                        K_LAST_DELETED_ARRIVAL_AT,
-                        maxOf(latestDeleted, prefs.getLong(K_LAST_DELETED_ARRIVAL_AT, Long.MIN_VALUE)),
-                    )
+            if (result.deleted.isNotEmpty()) {
+                edit.putLong(
+                    K_DELETED_BEFORE_READ,
+                    prefs.getLong(K_DELETED_BEFORE_READ, 0L) + result.deleted.size,
+                ).putLong(
+                    K_LAST_DELETED_ARRIVAL_AT,
+                    maxOf(result.deleted.max(), prefs.getLong(K_LAST_DELETED_ARRIVAL_AT, Long.MIN_VALUE)),
+                )
             }
-            edit.commit()
+            if (edit.commit()) result else null
         }
 
     /**
@@ -296,7 +292,6 @@ class CaptureStore(context: Context) {
         private const val K_ARRIVALS_OVERFLOW = "arrivals_overflow"
 
         const val MAX_PENDING_ARRIVALS = 500
-        const val MAX_CAPTURED_ROWS = 500
 
         /**
          * Guards every read-change-write of the arrival values and the
@@ -319,6 +314,14 @@ class CaptureStore(context: Context) {
             }
 
         private fun timesJson(times: List<Long>): String = JSONArray(times).toString()
+
+        /**
+         * Captured rows older than this cannot be within the window of any
+         * arrival in [pending], nor of one recorded from [now] on, so they
+         * are no longer needed as proof.
+         */
+        private fun proofFloor(pending: List<Long>, now: Long): Long =
+            minOf(pending.minOrNull() ?: now, now) - ArrivalMatcher.GRACE_MS
 
         /** Stored `[inbox id, inbox time]` pairs; anything damaged or not above 0 is left out. */
         private fun readRows(stored: String?): List<ArrivalMatcher.InboxDate> =

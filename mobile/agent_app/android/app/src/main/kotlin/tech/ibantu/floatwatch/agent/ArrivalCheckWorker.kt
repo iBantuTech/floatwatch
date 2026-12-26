@@ -20,8 +20,9 @@ import java.util.concurrent.TimeUnit
  * [CHECK_DELAY_S] seconds after the latest arrival, so a message deleted with
  * no SMS after it is still found within minutes. While anything is left to
  * judge, or the check failed, this worker asks WorkManager to try again
- * later. No Flutter engine, and the capture position, totals and last error
- * are never touched.
+ * later. It only repeats the check: capture itself runs again only on the
+ * next SMS or app start. No Flutter engine, and the capture position, totals
+ * and last error are never touched.
  *
  * An arrival is closed only by a row capture has saved (the proof is stored
  * with each batch), never by the inbox alone. A row still in the inbox that
@@ -53,16 +54,22 @@ class ArrivalCheckWorker(context: Context, params: WorkerParameters) :
          * runs. A retry waits [CHECK_DELAY_S], then longer each time
          * (WorkManager stops growing the wait at 5 hours).
          */
-        fun schedule(context: Context) {
+        fun schedule(context: Context) = enqueue(context, ExistingWorkPolicy.REPLACE)
+
+        /**
+         * Queues the delayed check only if none is queued, waiting to retry
+         * or running (KEEP), so an existing one is never moved. For a capture
+         * run whose own check left something to judge: the receiver may have
+         * been stopped before it queued one.
+         */
+        fun ensureScheduled(context: Context) = enqueue(context, ExistingWorkPolicy.KEEP)
+
+        private fun enqueue(context: Context, policy: ExistingWorkPolicy) {
             val request = OneTimeWorkRequestBuilder<ArrivalCheckWorker>()
                 .setInitialDelay(CHECK_DELAY_S, TimeUnit.SECONDS)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, CHECK_DELAY_S, TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                WORK_NAME,
-                ExistingWorkPolicy.REPLACE,
-                request,
-            )
+            WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, policy, request)
         }
 
         /**
@@ -84,34 +91,17 @@ class ArrivalCheckWorker(context: Context, params: WorkerParameters) :
             synchronized(CHECK_LOCK) {
                 try {
                     val store = CaptureStore(app)
-                    val snapshot = store.arrivalSnapshot()
-                    if (snapshot.pending.isEmpty()) return false
+                    val oldest = store.oldestPending() ?: return false
 
                     // Taken before the inbox is read, so the inbox is at
                     // least as new as the time arrivals are judged by.
                     val now = System.currentTimeMillis()
-                    val from = snapshot.pending.first() - ArrivalMatcher.GRACE_MS
-                    val inbox = InboxReader(app).datesSince(from)
+                    val inbox = InboxReader(app).datesSince(oldest - ArrivalMatcher.GRACE_MS)
 
-                    // Rows capture has not reached: past either mark of the
-                    // saved position, the same rule capture reads by. Before
-                    // the first run there is no position, so none is reached.
-                    val position = snapshot.position
-                    val notYetCaptured = if (position == null) {
-                        inbox
-                    } else {
-                        inbox.filter {
-                            it.inboxId > position.inboxId || it.dateMillis > position.dateMillis
-                        }
-                    }
-
-                    val result = ArrivalMatcher.match(
-                        snapshot.pending,
-                        snapshot.captured,
-                        notYetCaptured,
-                        now,
-                    )
-                    if (!store.resolveArrivals(result, now)) {
+                    // The verdicts are worked out and saved in one locked
+                    // step, on the arrivals and proof as they are then.
+                    val result = store.judgeArrivals(inbox, now)
+                    if (result == null) {
                         Log.w(TAG, "arrival check failed: trigger=$trigger error=${CaptureStore.ERROR_STORE_FAILED}")
                         return true
                     }

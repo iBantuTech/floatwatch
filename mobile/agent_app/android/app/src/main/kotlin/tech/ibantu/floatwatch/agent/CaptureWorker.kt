@@ -173,7 +173,7 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
                 "run done: trigger=$trigger batches=$batches received=$received " +
                     "ms=${System.currentTimeMillis() - started}",
             )
-            ArrivalCheckWorker.check(applicationContext, trigger)
+            checkArrivals(trigger)
             return Result.success()
         } catch (e: SecurityException) {
             return fail(store, trigger, CaptureStore.ERROR_NO_PERMISSION, received)
@@ -210,10 +210,24 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
     private fun fail(store: CaptureStore, trigger: String, code: String, runReceived: Long): Result {
         store.recordFailure(trigger, code, System.currentTimeMillis(), runReceived)
         Log.w(TAG, "run failed: trigger=$trigger error=$code")
-        if (code != CaptureStore.ERROR_NO_PERMISSION) {
-            ArrivalCheckWorker.check(applicationContext, trigger)
-        }
+        if (code != CaptureStore.ERROR_NO_PERMISSION) checkArrivals(trigger)
         return Result.success()
+    }
+
+    /**
+     * Runs the deleted-message check. When it leaves something to judge, or
+     * fails, it makes sure a delayed check will look again: the receiver may
+     * have been stopped before queuing one, and this run is not repeated.
+     */
+    private fun checkArrivals(trigger: String) {
+        if (ArrivalCheckWorker.check(applicationContext, trigger)) {
+            try {
+                ArrivalCheckWorker.ensureScheduled(applicationContext)
+            } catch (e: Exception) {
+                // Never logged as text; the next SMS or app start checks again.
+                Log.w(TAG, "arrival check not queued: trigger=$trigger")
+            }
+        }
     }
 
     private class InboxReadFailed : Exception()
