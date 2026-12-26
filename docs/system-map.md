@@ -190,14 +190,14 @@ again next time.
 | `agent_app: lib/capture_entry.dart` | The Dart entry point the job starts; passes each batch to `processInboxBatch` |
 | `agent_app: lib/debug_capture_screen.dart` | Debug screen: permission, last run, totals, last reference, the deleted-message check. Refreshes itself when a background job changes |
 | `agent_app: lib/main.dart` | Queues a catch-up on app start and shows the debug screen |
-| `agent_app: test/arrival_lines_test.dart` | Tests the debug screen's deleted-message lines and its self-refresh |
+| `agent_app: test/arrival_lines_test.dart` | Tests the debug screen's deleted-message lines and its self-refresh, including a change reported during a refresh |
 | `SmsWakeReceiver.kt` | The receiver: checks the sender, queues the job, records the arrival time and queues the delayed check |
 | `CaptureWorker.kt` | The job: reads the inbox, runs Dart, saves the result, then runs the deleted-message check |
 | `InboxReader.kt` | Inbox queries: messages after a position, the newest position, a count, and the ids and times since a moment (for the check) |
-| `CaptureStore.kt` | What the app keeps between runs (see below); the status is read as one snapshot |
-| `ArrivalMatcher.kt` | The deleted-message check's decision: matches arrival times to inbox messages. Pure Kotlin, numbers only |
-| `ArrivalCheckWorker.kt` | Runs the check, after each capture run and 150 s after the latest arrival |
-| `ArrivalMatcherTest.kt` | 14 unit tests for the matcher (`.\gradlew.bat testDebugUnitTest` in `agent_app\android`) |
+| `CaptureStore.kt` | What the app keeps between runs (see below), including the captured rows saved with each batch; the status is read as one snapshot |
+| `ArrivalMatcher.kt` | The deleted-message check's decision: read, waiting, pending or deleted for each arrival. Pure Kotlin, numbers only |
+| `ArrivalCheckWorker.kt` | Runs the check, after each capture run and 150 s after the latest arrival; retries while anything is left or a check failed |
+| `ArrivalMatcherTest.kt` | 21 unit tests for the matcher (`.\gradlew.bat testDebugUnitTest` in `agent_app\android`) |
 | `SenderRules.kt` | The accepted senders |
 | `MainActivity.kt` | The SMS permission request, the debug screen's status, and `statusChanged` when a background job changes |
 
@@ -206,7 +206,8 @@ again next time.
 totals by type, the last
 reference, and the last run's time, trigger, count and error code. For the
 deleted-message check: up to 500 arrival times still waiting to be judged,
-up to 500 recent matched pairs (inbox id and inbox time), the count of
+up to 500 captured rows (inbox id and inbox time) not yet used to close an
+arrival, the count of
 messages deleted before reading, the arrival time of the last one, and how
 many arrivals were dropped because the list was full. **Never kept:**
 message text, names, numbers or amounts.
@@ -246,16 +247,22 @@ read it, and shows it on the debug screen with its arrival time.
 1. **Arrival.** When the receiver accepts an SMS, it records the arrival
    time (a number, nothing else) and queues a check for 150 seconds later.
    Each new arrival moves that check back, so it runs after the latest one.
-2. **Check.** At the end of every capture run, and in the delayed check, the
+2. **Proof of reading.** Each batch capture saves also stores the id and
+   time of every row in it, in the same write as the position, so the proof
+   survives a crash, a stopped run or a later deletion.
+3. **Check.** At the end of every capture run, and in the delayed check, the
    app reads only the ids and times of EcoCash messages in the inbox (never
-   the address or the text). A capture run also counts the messages it has
-   just read and saved as found, even if they were deleted since.
-3. **Match.** Oldest arrival first, each takes the earliest free inbox
-   message within 60 seconds of it. A message matched once is never used
-   again.
-4. **Judge.** A matched arrival is done. An unmatched one waits up to 2
-   minutes, since the Messages app may still be saving it. After that it
-   counts as **deleted before reading**.
+   the address or the text). Oldest arrival first, each is judged:
+   - **read**: a captured row is within 60 seconds of it. That row is used
+     up, so it can never close another arrival;
+   - **waiting**: no captured row, but a row still in the inbox that capture
+     has not reached yet is within 60 seconds. Capture will read it, so the
+     arrival waits, however old it is;
+   - **deleted before reading**: neither, and older than 2 minutes (the
+     Messages app may still be saving a younger one).
+4. **Follow-up.** While anything is waiting, or a check failed, the delayed
+   check tries again, first after 150 seconds and then with longer gaps (at
+   most 5 hours). A new SMS starts it afresh.
 
 **Not covered:** a message deleted from the inbox after FloatWatch has read
 it. Its numbers are already captured.
@@ -273,15 +280,18 @@ it. Its numbers are already captured.
   time; the count is right.
 - After the phone's clock is moved back, an arrival "in the future" waits
   until the clock catches up.
-- A capture run stopped by Android skips its own check. A message it had read
-  and that is then deleted can be flagged by the delayed check.
-- If a capture run starts more than about 2 minutes after the arrival (seen
-  twice on the Samsung, 33 s and 3 min late), the delayed check can run
-  while it is part-way. A message that run read and that is then deleted can
-  be flagged.
 - A message with no recorded arrival (for example one that came while the
-  app was force-stopped) can stand in for a deleted one within 60 seconds.
-  That misses a flag; it never raises a false one.
+  app was force-stopped, and was captured at the next app start) can stand
+  in for a deleted one within 60 seconds. That misses a flag; it never raises
+  a false one.
+- An SMS that arrives before the first capture run has set its start counts
+  as old history and is never read, so its arrival is counted as deleted
+  before reading. This can happen only just after SMS access is first given.
+- If capture keeps failing, an arrival stays "Waiting to confirm": shown, not
+  hidden. The delayed check keeps retrying, at most 5 hours apart.
+- At most 500 captured rows are kept. More than 500 saved within a few
+  minutes would drop the oldest proof, and one arrival could be flagged by
+  mistake.
 - If EcoCash's stored address does not match the accepted sender, every
   message looks deleted. A flood of flags means an address mismatch (a Task
   4b check).
@@ -289,7 +299,7 @@ it. Its numbers are already captured.
   timer.
 - An inbox message is its id and its time together. Android can give a new
   message the id of a deleted one; with its new time it is a new message
-  and can still be matched.
+  and its own proof of reading.
 - The receiver writes each arrival with a synchronous save (`commit()`) on
   purpose, so it is on disk before Android can stop the app. The file holds
   at most 500 numbers, well inside a receiver's time limit.

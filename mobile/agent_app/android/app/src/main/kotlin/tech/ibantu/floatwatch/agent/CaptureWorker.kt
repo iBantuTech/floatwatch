@@ -41,9 +41,11 @@ import kotlinx.coroutines.withTimeout
  * messages are read next time. A save that does not reach the disk is
  * recorded as `store_failed`.
  *
+ * Each saved batch also records the inbox ids and times of its rows, in the
+ * same write, as proof for the deleted-message check that they were read.
  * At the end of every run that is not stopped, and that has SMS permission,
- * it also runs the deleted-message check ([ArrivalCheckWorker.check]), which
- * never changes this run's result or status.
+ * it also runs that check ([ArrivalCheckWorker.check]), which never changes
+ * this run's result or status.
  *
  * Logs hold counts, inbox ids, times and error codes only: never message
  * text, senders, references or exception messages.
@@ -60,12 +62,6 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
 
     private var engine: FlutterEngine? = null
     private var channel: MethodChannel? = null
-
-    /**
-     * The inbox id and time of every message this run has read and saved,
-     * for the deleted-message check. Numbers only, in memory, never stored.
-     */
-    private val savedThisRun = ArrayList<ArrivalMatcher.InboxDate>()
 
     override suspend fun doWork(): Result {
         val trigger = inputData.getString(KEY_TRIGGER) ?: CaptureStore.TRIGGER_APP_START
@@ -132,6 +128,7 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
                 val runSoFar = received + rows.size
                 if (!store.recordSuccess(
                         trigger, summary, System.currentTimeMillis(), runSoFar, reached,
+                        savedRows = rows.map { ArrivalMatcher.InboxDate(it.inboxId, it.dateMillis) },
                     )
                 ) {
                     // Not saved: stop rather than read the same rows again.
@@ -139,7 +136,6 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
                 }
                 batches++
                 received = runSoFar
-                rows.mapTo(savedThisRun) { ArrivalMatcher.InboxDate(it.inboxId, it.dateMillis) }
                 Log.i(
                     TAG,
                     "batch $batches: received=${rows.size} parsed=${summary["parsed"]} " +
@@ -177,7 +173,7 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
                 "run done: trigger=$trigger batches=$batches received=$received " +
                     "ms=${System.currentTimeMillis() - started}",
             )
-            ArrivalCheckWorker.check(applicationContext, trigger, savedThisRun)
+            ArrivalCheckWorker.check(applicationContext, trigger)
             return Result.success()
         } catch (e: SecurityException) {
             return fail(store, trigger, CaptureStore.ERROR_NO_PERMISSION, received)
@@ -215,7 +211,7 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
         store.recordFailure(trigger, code, System.currentTimeMillis(), runReceived)
         Log.w(TAG, "run failed: trigger=$trigger error=$code")
         if (code != CaptureStore.ERROR_NO_PERMISSION) {
-            ArrivalCheckWorker.check(applicationContext, trigger, savedThisRun)
+            ArrivalCheckWorker.check(applicationContext, trigger)
         }
         return Result.success()
     }

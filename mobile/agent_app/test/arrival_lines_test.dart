@@ -2,6 +2,8 @@
 // `floatwatch/status` channel faked so no phone is needed. Every value here is
 // invented; the reference is the one in the public fixture cash_in_present_01.
 
+import 'dart:async';
+
 import 'package:agent/debug_capture_screen.dart';
 import 'package:agent/main.dart';
 import 'package:flutter/services.dart';
@@ -168,5 +170,45 @@ void main() {
     expect(_valueOf(tester, 'Waiting to confirm').data, '–');
     expect(_colorOf(tester, 'Deleted before reading'),
         isNot(_errorColor(tester)));
+  });
+
+  testWidgets(
+      '7 "statusChanged" during a refresh gives exactly one more, '
+      'and the screen shows its answer', (tester) async {
+    final firstAnswer = Completer<Object?>();
+    var calls = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(statusChannel, (MethodCall call) async {
+      if (call.method != 'getStatus') return null;
+      calls++;
+      if (calls == 1) return firstAnswer.future; // held back below
+      return _with({'deleted_before_read': 1, 'last_deleted_arrival_at': _t});
+    });
+
+    await tester.pumpWidget(const MyApp());
+    await tester.pump();
+    expect(calls, 1);
+
+    // Android reports a change while the first answer is still out.
+    await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .handlePlatformMessage(
+      statusChannel.name,
+      const StandardMethodCodec()
+          .encodeMethodCall(const MethodCall('statusChanged')),
+      (ByteData? _) {},
+    );
+    await tester.pump();
+    expect(calls, 1, reason: 'refreshes never overlap');
+
+    firstAnswer.complete(_base);
+    await tester.pumpAndSettle();
+    expect(calls, 2, reason: 'exactly one more refresh after the first');
+
+    await tester.scrollUntilVisible(find.text('Waiting to confirm'), 200);
+    await tester.pumpAndSettle();
+    expect(
+      _valueOf(tester, 'Deleted before reading').data,
+      startsWith('1 (last at '),
+    );
   });
 }

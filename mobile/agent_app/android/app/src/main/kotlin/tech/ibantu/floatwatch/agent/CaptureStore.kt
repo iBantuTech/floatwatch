@@ -11,7 +11,7 @@ import org.json.JSONObject
  *
  * Holds counts, times, a trigger, an error code and the last reference,
  * plus, for the deleted-message check, SMS arrival times and the ids and
- * times of inbox messages already matched. Never message content. Writes
+ * times of inbox messages capture has saved. Never message content. Writes
  * use commit(), so the job reports success only once the values are on disk.
  */
 class CaptureStore(context: Context) {
@@ -48,7 +48,10 @@ class CaptureStore(context: Context) {
      * rows just processed, or null when there were none; each saved mark
      * only moves forward, on its own. [runReceived] is the number of
      * messages received so far in this run, all batches included, shown as
-     * the last run's count.
+     * the last run's count. [savedRows] are the inbox ids and times of the
+     * rows just processed: they join `captured_rows` in the same write, so
+     * the deleted-message check can prove they were read even if they are
+     * deleted later.
      */
     fun recordSuccess(
         trigger: String,
@@ -56,9 +59,18 @@ class CaptureStore(context: Context) {
         now: Long,
         runReceived: Long,
         reached: Position?,
-    ): Boolean {
+        savedRows: List<ArrivalMatcher.InboxDate> = emptyList(),
+    ): Boolean = synchronized(ARRIVALS_LOCK) {
         val received = count(summary["received"])
         val edit = prefs.edit()
+
+        if (savedRows.isNotEmpty()) {
+            val rows = (readRows(prefs.getString(K_CAPTURED_ROWS, null)) + savedRows)
+                .distinct()
+                .sortedBy { it.dateMillis }
+                .takeLast(MAX_CAPTURED_ROWS)
+            edit.putString(K_CAPTURED_ROWS, rowsJson(rows))
+        }
 
         if (reached != null) {
             val current = position()
@@ -92,7 +104,7 @@ class CaptureStore(context: Context) {
         if (reference != null && REFERENCE.matches(reference)) {
             edit.putString(K_LAST_REFERENCE, reference).putLong(K_LAST_CAPTURE_AT, now)
         }
-        return edit.commit()
+        edit.commit()
     }
 
     /**
@@ -108,10 +120,15 @@ class CaptureStore(context: Context) {
             .putString(K_LAST_ERROR, errorCode)
             .commit()
 
-    /** The pending arrivals and the recently matched inbox messages, read together. */
+    /**
+     * What the check needs, read together: the arrivals still to judge, the
+     * rows capture has saved and not yet used to close an arrival, and the
+     * capture position (null before the first run).
+     */
     data class ArrivalSnapshot(
         val pending: List<Long>,
-        val recentMatches: List<ArrivalMatcher.InboxDate>,
+        val captured: List<ArrivalMatcher.InboxDate>,
+        val position: Position?,
     )
 
     /**
@@ -134,24 +151,30 @@ class CaptureStore(context: Context) {
     fun arrivalSnapshot(): ArrivalSnapshot = synchronized(ARRIVALS_LOCK) {
         ArrivalSnapshot(
             pending = readTimes(prefs.getString(K_PENDING_ARRIVALS, null)),
-            recentMatches = readMatches(prefs.getString(K_RECENT_MATCHES, null)),
+            captured = readRows(prefs.getString(K_CAPTURED_ROWS, null)),
+            position = position(),
         )
     }
 
     /**
      * Saves a check's [result], judged at [now], in one write.
      *
-     * Removes from the current list only the arrivals the check judged (one
-     * copy each), so an arrival recorded during the check stays. A deletion
-     * is counted only for an arrival actually removed here, so the same
-     * arrival is never counted twice. The matched inbox messages join
-     * `recent_matches`, which drops pairs too old to match any arrival still
-     * to be judged and keeps at most [MAX_RECENT_MATCHES].
+     * Removes from the current list only the arrivals the check closed or
+     * judged deleted (one copy each), so an arrival recorded during the check
+     * stays, and waiting and pending arrivals stay. A deletion is counted
+     * only for an arrival actually removed here, so the same arrival is never
+     * counted twice. Each captured row that closed an arrival is used up, so
+     * it can never close another. Captured rows too old to close any arrival
+     * still to be judged are dropped.
      */
     fun resolveArrivals(result: ArrivalMatcher.Result, now: Long): Boolean =
         synchronized(ARRIVALS_LOCK) {
             val remaining = readTimes(prefs.getString(K_PENDING_ARRIVALS, null)).toMutableList()
-            for (match in result.matched) remaining.remove(match.arrivalMillis)
+            val captured = readRows(prefs.getString(K_CAPTURED_ROWS, null)).toMutableList()
+            for (match in result.matched) {
+                remaining.remove(match.arrivalMillis)
+                captured.remove(match.captured)
+            }
 
             var deletedNow = 0L
             var latestDeleted = Long.MIN_VALUE
@@ -162,21 +185,16 @@ class CaptureStore(context: Context) {
                 }
             }
 
-            // A message is its id and its time together: a reused id with a
-            // new time is a different message, so both pairs are kept.
-            val matches = (
-                result.matched.map { it.inbox } +
-                    readMatches(prefs.getString(K_RECENT_MATCHES, null))
-                ).distinct()
+            // A row older than this cannot be within the window of any
+            // arrival still to judge, nor of one recorded from now on.
             val floor = minOf(remaining.minOrNull() ?: now, now) - ArrivalMatcher.GRACE_MS
-            val keptMatches = matches
-                .filter { it.dateMillis >= floor }
-                .sortedBy { it.dateMillis }
-                .takeLast(MAX_RECENT_MATCHES)
+            val keptCaptured = captured.filter { it.dateMillis >= floor }
 
             val edit = prefs.edit()
                 .putString(K_PENDING_ARRIVALS, timesJson(remaining))
-                .putString(K_RECENT_MATCHES, matchesJson(keptMatches))
+                .putString(K_CAPTURED_ROWS, rowsJson(keptCaptured))
+                // Left by an earlier build of this branch; no longer used.
+                .remove(K_RECENT_MATCHES)
             if (deletedNow > 0) {
                 edit.putLong(K_DELETED_BEFORE_READ, prefs.getLong(K_DELETED_BEFORE_READ, 0L) + deletedNow)
                     .putLong(
@@ -271,18 +289,20 @@ class CaptureStore(context: Context) {
         private const val K_LAST_REFERENCE = "last_reference"
         private const val K_LAST_CAPTURE_AT = "last_capture_at"
         private const val K_PENDING_ARRIVALS = "pending_arrivals"
+        private const val K_CAPTURED_ROWS = "captured_rows"
         private const val K_RECENT_MATCHES = "recent_matches"
         private const val K_DELETED_BEFORE_READ = "deleted_before_read"
         private const val K_LAST_DELETED_ARRIVAL_AT = "last_deleted_arrival_at"
         private const val K_ARRIVALS_OVERFLOW = "arrivals_overflow"
 
         const val MAX_PENDING_ARRIVALS = 500
-        const val MAX_RECENT_MATCHES = 500
+        const val MAX_CAPTURED_ROWS = 500
 
         /**
-         * Guards every read-change-write of the arrival values. The receiver
-         * and the workers run in this one app process, so this lock keeps an
-         * arrival recorded during a check from being lost.
+         * Guards every read-change-write of the arrival values and the
+         * captured rows. The receiver and the workers run in this one app
+         * process, so this lock keeps an arrival recorded, or a batch saved,
+         * during a check from being lost.
          */
         private val ARRIVALS_LOCK = Any()
 
@@ -301,7 +321,7 @@ class CaptureStore(context: Context) {
         private fun timesJson(times: List<Long>): String = JSONArray(times).toString()
 
         /** Stored `[inbox id, inbox time]` pairs; anything damaged or not above 0 is left out. */
-        private fun readMatches(stored: String?): List<ArrivalMatcher.InboxDate> =
+        private fun readRows(stored: String?): List<ArrivalMatcher.InboxDate> =
             try {
                 val json = JSONArray(stored ?: "[]")
                 (0 until json.length()).mapNotNull { i ->
@@ -314,9 +334,9 @@ class CaptureStore(context: Context) {
                 emptyList()
             }
 
-        private fun matchesJson(matches: List<ArrivalMatcher.InboxDate>): String {
+        private fun rowsJson(rows: List<ArrivalMatcher.InboxDate>): String {
             val json = JSONArray()
-            for (m in matches) json.put(JSONArray().put(m.inboxId).put(m.dateMillis))
+            for (r in rows) json.put(JSONArray().put(r.inboxId).put(r.dateMillis))
             return json.toString()
         }
 

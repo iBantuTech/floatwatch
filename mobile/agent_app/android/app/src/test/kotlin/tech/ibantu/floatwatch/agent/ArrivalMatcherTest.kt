@@ -9,6 +9,10 @@ import org.junit.Test
  * `cd mobile\agent_app\android` then `.\gradlew.bat testDebugUnitTest`.
  *
  * Every value is an invented time or inbox id; nothing comes from an SMS.
+ *
+ * "Captured" rows are inbox messages FloatWatch has read and saved; they close
+ * an arrival. "Not yet captured" rows are in the inbox but capture has not
+ * reached them; they keep an arrival waiting, never close it.
  */
 class ArrivalMatcherTest {
 
@@ -19,90 +23,98 @@ class ArrivalMatcherTest {
         const val MINUTE = 60 * SECOND
     }
 
-    private fun inbox(id: Long, dateMillis: Long) = ArrivalMatcher.InboxDate(id, dateMillis)
+    private fun row(id: Long, dateMillis: Long) = ArrivalMatcher.InboxDate(id, dateMillis)
 
     private fun match(
         arrivals: List<Long>,
-        inbox: List<ArrivalMatcher.InboxDate>,
+        captured: List<ArrivalMatcher.InboxDate>,
         now: Long,
-        alreadyMatched: Set<ArrivalMatcher.InboxDate> = emptySet(),
-    ) = ArrivalMatcher.match(arrivals, inbox, alreadyMatched, now)
+        notYetCaptured: List<ArrivalMatcher.InboxDate> = emptyList(),
+    ) = ArrivalMatcher.match(arrivals, captured, notYetCaptured, now)
 
-    /** The inbox ids each matched arrival took, arrival time to id. */
+    /** The captured row each matched arrival took, arrival time to inbox id. */
     private fun pairs(result: ArrivalMatcher.Result): Map<Long, Long> =
-        result.matched.associate { it.arrivalMillis to it.inbox.inboxId }
+        result.matched.associate { it.arrivalMillis to it.captured.inboxId }
 
-    @Test
-    fun `1 an inbox message 5 s after the arrival is matched`() {
-        val result = match(listOf(T), listOf(inbox(1, T + 5 * SECOND)), now = T + 10 * SECOND)
-
-        assertEquals(mapOf(T to 1L), pairs(result))
-        assertTrue(result.pending.isEmpty())
-        assertTrue(result.deleted.isEmpty())
+    /** Every arrival given is in exactly one of the four lists. */
+    private fun assertAllAccountedFor(arrivals: List<Long>, result: ArrivalMatcher.Result) {
+        val out = result.matched.map { it.arrivalMillis } +
+            result.waiting + result.pending + result.deleted
+        assertEquals(arrivals.sorted(), out.sorted())
     }
 
     @Test
-    fun `2 two arrivals 1 s apart with two inbox messages are matched one each`() {
+    fun `1 a captured row 5 s after the arrival closes it`() {
+        val arrivals = listOf(T)
+        val result = match(arrivals, listOf(row(1, T + 5 * SECOND)), now = T + 10 * SECOND)
+
+        assertEquals(mapOf(T to 1L), pairs(result))
+        assertTrue(result.waiting.isEmpty())
+        assertTrue(result.pending.isEmpty())
+        assertTrue(result.deleted.isEmpty())
+        assertAllAccountedFor(arrivals, result)
+    }
+
+    @Test
+    fun `2 two arrivals 1 s apart with two captured rows are closed one each`() {
+        val arrivals = listOf(T, T + SECOND)
         val result = match(
-            listOf(T, T + SECOND),
-            listOf(inbox(1, T + 2 * SECOND), inbox(2, T + 3 * SECOND)),
+            arrivals,
+            listOf(row(1, T + 2 * SECOND), row(2, T + 3 * SECOND)),
             now = T + 10 * SECOND,
         )
 
+        assertEquals(setOf(1L, 2L), result.matched.map { it.captured.inboxId }.toSet())
         assertEquals(2, result.matched.size)
-        assertEquals(setOf(1L, 2L), result.matched.map { it.inbox.inboxId }.toSet())
-        assertTrue(result.pending.isEmpty())
-        assertTrue(result.deleted.isEmpty())
+        assertAllAccountedFor(arrivals, result)
     }
 
     @Test
-    fun `3 two arrivals and one inbox message while young - one matched, one pending`() {
-        val result = match(
-            listOf(T, T + SECOND),
-            listOf(inbox(1, T + 2 * SECOND)),
-            now = T + 30 * SECOND,
-        )
+    fun `3 two arrivals and one captured row while young - one closed, one pending`() {
+        val arrivals = listOf(T, T + SECOND)
+        val result = match(arrivals, listOf(row(1, T + 2 * SECOND)), now = T + 30 * SECOND)
 
         assertEquals(1, result.matched.size)
         assertEquals(1, result.pending.size)
         assertTrue(result.deleted.isEmpty())
+        assertAllAccountedFor(arrivals, result)
     }
 
     @Test
-    fun `4 two arrivals and one inbox message once old - one matched, one deleted`() {
-        val result = match(
-            listOf(T, T + SECOND),
-            listOf(inbox(1, T + 2 * SECOND)),
-            now = T + 3 * MINUTE,
-        )
+    fun `4 two arrivals and one captured row once old - one closed, one deleted`() {
+        val arrivals = listOf(T, T + SECOND)
+        val result = match(arrivals, listOf(row(1, T + 2 * SECOND)), now = T + 3 * MINUTE)
 
         assertEquals(1, result.matched.size)
         assertTrue(result.pending.isEmpty())
         assertEquals(1, result.deleted.size)
+        assertAllAccountedFor(arrivals, result)
     }
 
     @Test
-    fun `5 no inbox message and younger than 2 minutes - pending`() {
+    fun `5 nothing found and younger than 2 minutes - pending`() {
         val result = match(listOf(T), emptyList(), now = T + MINUTE)
 
-        assertTrue(result.matched.isEmpty())
         assertEquals(listOf(T), result.pending)
+        assertTrue(result.matched.isEmpty())
+        assertTrue(result.waiting.isEmpty())
         assertTrue(result.deleted.isEmpty())
     }
 
     @Test
-    fun `6 no inbox message and older than 2 minutes - deleted`() {
+    fun `6 nothing found and older than 2 minutes - deleted`() {
         val result = match(listOf(T), emptyList(), now = T + 3 * MINUTE)
 
-        assertTrue(result.matched.isEmpty())
-        assertTrue(result.pending.isEmpty())
         assertEquals(listOf(T), result.deleted)
+        assertTrue(result.matched.isEmpty())
+        assertTrue(result.waiting.isEmpty())
+        assertTrue(result.pending.isEmpty())
     }
 
     @Test
-    fun `7 an inbox message 90 s away does not match`() {
-        val before = match(listOf(T), listOf(inbox(1, T - 90 * SECOND)), now = T + 3 * MINUTE)
-        val after = match(listOf(T), listOf(inbox(1, T + 90 * SECOND)), now = T + 3 * MINUTE)
+    fun `7 a captured row 90 s away does not close the arrival`() {
+        val before = match(listOf(T), listOf(row(1, T - 90 * SECOND)), now = T + 3 * MINUTE)
+        val after = match(listOf(T), listOf(row(1, T + 90 * SECOND)), now = T + 3 * MINUTE)
 
         assertTrue(before.matched.isEmpty())
         assertEquals(listOf(T), before.deleted)
@@ -113,20 +125,17 @@ class ArrivalMatcherTest {
     @Test
     fun `8 exactly 60 s away matches, 60_001 ms does not`() {
         val now = T + 3 * MINUTE
-        val edgeBefore = match(listOf(T), listOf(inbox(1, T - ArrivalMatcher.WINDOW_MS)), now)
-        val edgeAfter = match(listOf(T), listOf(inbox(1, T + ArrivalMatcher.WINDOW_MS)), now)
-        val pastBefore = match(listOf(T), listOf(inbox(1, T - ArrivalMatcher.WINDOW_MS - 1)), now)
-        val pastAfter = match(listOf(T), listOf(inbox(1, T + ArrivalMatcher.WINDOW_MS + 1)), now)
+        val w = ArrivalMatcher.WINDOW_MS
 
-        assertEquals(60_000L, ArrivalMatcher.WINDOW_MS)
-        assertEquals(1, edgeBefore.matched.size)
-        assertEquals(1, edgeAfter.matched.size)
-        assertTrue(pastBefore.matched.isEmpty())
-        assertTrue(pastAfter.matched.isEmpty())
+        assertEquals(60_000L, w)
+        assertEquals(1, match(listOf(T), listOf(row(1, T - w)), now).matched.size)
+        assertEquals(1, match(listOf(T), listOf(row(1, T + w)), now).matched.size)
+        assertTrue(match(listOf(T), listOf(row(1, T - w - 1)), now).matched.isEmpty())
+        assertTrue(match(listOf(T), listOf(row(1, T + w + 1)), now).matched.isEmpty())
     }
 
     @Test
-    fun `9 unmatched at exactly 2 minutes is pending, 1 ms later deleted`() {
+    fun `9 nothing found at exactly 2 minutes is pending, 1 ms later deleted`() {
         val atEdge = match(listOf(T), emptyList(), now = T + ArrivalMatcher.GRACE_MS)
         val pastEdge = match(listOf(T), emptyList(), now = T + ArrivalMatcher.GRACE_MS + 1)
 
@@ -138,90 +147,177 @@ class ArrivalMatcherTest {
     }
 
     @Test
-    fun `10 an inbox message already matched in an earlier run is not used again`() {
-        // Message 1 was matched to an earlier arrival and that arrival removed.
-        // This arrival's own message was deleted, so it must not take message 1.
+    fun `10 the same captured row given twice closes only one arrival`() {
+        // One message, saved once, must never stand for two arrivals.
+        val arrivals = listOf(T, T + SECOND)
         val result = match(
-            listOf(T + 30 * SECOND),
-            listOf(inbox(1, T)),
+            arrivals,
+            listOf(row(1, T + 2 * SECOND), row(1, T + 2 * SECOND)),
             now = T + 3 * MINUTE,
-            alreadyMatched = setOf(inbox(1, T)),
         )
 
-        assertTrue(result.matched.isEmpty())
-        assertEquals(listOf(T + 30 * SECOND), result.deleted)
+        assertEquals(1, result.matched.size)
+        assertEquals(1, result.deleted.size)
+        assertAllAccountedFor(arrivals, result)
     }
 
     @Test
-    fun `11 time order matches both where closest first would leave one out`() {
-        // Closest first would give the 30 s message to the 0 s arrival and
-        // leave the 60 s arrival with nothing. In time order both match.
+    fun `11 time order closes both where closest first would leave one out`() {
+        // Closest first would give the 30 s row to the 0 s arrival and leave
+        // the 60 s arrival with nothing. In time order both are closed.
         val result = match(
             listOf(T, T + 60 * SECOND),
-            listOf(inbox(1, T - 50 * SECOND), inbox(2, T + 30 * SECOND)),
+            listOf(row(1, T - 50 * SECOND), row(2, T + 30 * SECOND)),
             now = T + 5 * MINUTE,
         )
 
         assertEquals(mapOf(T to 1L, (T + 60 * SECOND) to 2L), pairs(result))
-        assertTrue(result.pending.isEmpty())
         assertTrue(result.deleted.isEmpty())
     }
 
     @Test
     fun `12 empty inputs give empty results and never throw`() {
-        val inboxOnly = match(emptyList(), listOf(inbox(1, T)), now = T)
-        val nothing = match(emptyList(), emptyList(), now = T)
-        val usedOnly = match(
-            emptyList(),
-            emptyList(),
-            now = T,
-            alreadyMatched = setOf(inbox(1, T), inbox(2, T)),
+        val results = listOf(
+            match(emptyList(), listOf(row(1, T)), now = T),
+            match(emptyList(), emptyList(), now = T),
+            match(emptyList(), emptyList(), now = T, notYetCaptured = listOf(row(2, T))),
         )
 
-        for (result in listOf(inboxOnly, nothing, usedOnly)) {
+        for (result in results) {
             assertTrue(result.matched.isEmpty())
+            assertTrue(result.waiting.isEmpty())
             assertTrue(result.pending.isEmpty())
             assertTrue(result.deleted.isEmpty())
         }
     }
 
     @Test
-    fun `13 arrivals and inbox given out of order give the same result as in order`() {
-        val arrivals = listOf(T, T + 60 * SECOND, T + 10 * MINUTE)
-        val messages = listOf(inbox(1, T - 50 * SECOND), inbox(2, T + 30 * SECOND))
+    fun `13 inputs given out of order give the same result as in order`() {
+        val arrivals = listOf(T, T + 60 * SECOND, T + 10 * MINUTE, T + 15 * MINUTE)
+        val captured = listOf(row(1, T - 50 * SECOND), row(2, T + 30 * SECOND))
+        val notYet = listOf(row(3, T + 15 * MINUTE + 2 * SECOND))
         val now = T + 20 * MINUTE
 
-        val inOrder = match(arrivals, messages, now)
-        val shuffled = match(arrivals.reversed(), messages.reversed(), now)
+        val inOrder = match(arrivals, captured, now, notYet)
+        val shuffled = match(arrivals.reversed(), captured.reversed(), now, notYet.reversed())
 
         assertEquals(pairs(inOrder), pairs(shuffled))
+        assertEquals(inOrder.waiting.sorted(), shuffled.waiting.sorted())
         assertEquals(inOrder.pending.sorted(), shuffled.pending.sorted())
         assertEquals(inOrder.deleted.sorted(), shuffled.deleted.sorted())
         assertEquals(listOf(T + 10 * MINUTE), inOrder.deleted)
+        assertEquals(listOf(T + 15 * MINUTE), inOrder.waiting)
     }
 
     @Test
-    fun `14 an unmatched arrival in the future (clock moved back) stays pending`() {
+    fun `14 an arrival in the future (clock moved back) stays pending`() {
         val result = match(listOf(T + 10 * MINUTE), emptyList(), now = T)
 
-        assertTrue(result.matched.isEmpty())
         assertEquals(listOf(T + 10 * MINUTE), result.pending)
         assertTrue(result.deleted.isEmpty())
     }
 
     @Test
-    fun `15 an inbox id reused with a new time is a new message and is matched`() {
-        // Message 1 at T was matched earlier, then deleted. Android gave the
-        // next message the same id 1, at a new time. It must still match.
+    fun `15 an inbox id reused with a new time is a different message`() {
+        // Message 1 at T was captured; it was deleted and Android gave the
+        // next message the same id 1, at a new time. Both are real rows.
+        val arrivals = listOf(T, T + 5 * MINUTE)
         val result = match(
-            listOf(T + 5 * MINUTE),
-            listOf(inbox(1, T + 5 * MINUTE + 2 * SECOND)),
+            arrivals,
+            listOf(row(1, T + 2 * SECOND), row(1, T + 5 * MINUTE + 2 * SECOND)),
             now = T + 8 * MINUTE,
-            alreadyMatched = setOf(inbox(1, T)),
         )
 
-        assertEquals(mapOf((T + 5 * MINUTE) to 1L), pairs(result))
+        assertEquals(2, result.matched.size)
+        assertTrue(result.deleted.isEmpty())
+        assertAllAccountedFor(arrivals, result)
+    }
+
+    @Test
+    fun `16 a row not yet captured keeps an old arrival waiting, never deleted`() {
+        // Capture is late: the message is in the inbox but not read yet.
+        val result = match(
+            listOf(T),
+            emptyList(),
+            now = T + 10 * MINUTE,
+            notYetCaptured = listOf(row(1, T + 2 * SECOND)),
+        )
+
+        assertEquals(listOf(T), result.waiting)
+        assertTrue(result.matched.isEmpty())
         assertTrue(result.pending.isEmpty())
         assertTrue(result.deleted.isEmpty())
+    }
+
+    @Test
+    fun `17 a row not yet captured keeps a young arrival waiting too`() {
+        val result = match(
+            listOf(T),
+            emptyList(),
+            now = T + 10 * SECOND,
+            notYetCaptured = listOf(row(1, T + 2 * SECOND)),
+        )
+
+        assertEquals(listOf(T), result.waiting)
+        assertTrue(result.pending.isEmpty())
+    }
+
+    @Test
+    fun `18 one row not yet captured holds only one arrival`() {
+        val arrivals = listOf(T, T + SECOND)
+        val result = match(
+            arrivals,
+            emptyList(),
+            now = T + 3 * MINUTE,
+            notYetCaptured = listOf(row(1, T + 2 * SECOND)),
+        )
+
+        assertEquals(1, result.waiting.size)
+        assertEquals(1, result.deleted.size)
+        assertAllAccountedFor(arrivals, result)
+    }
+
+    @Test
+    fun `19 a captured row closes first, leaving the uncaptured row for the next arrival`() {
+        val arrivals = listOf(T, T + SECOND)
+        val result = match(
+            arrivals,
+            listOf(row(1, T + 2 * SECOND)),
+            now = T + 3 * MINUTE,
+            notYetCaptured = listOf(row(2, T + 3 * SECOND)),
+        )
+
+        assertEquals(1, result.matched.size)
+        assertEquals(1, result.waiting.size)
+        assertTrue(result.deleted.isEmpty())
+        assertAllAccountedFor(arrivals, result)
+    }
+
+    @Test
+    fun `20 a row not yet captured 90 s away does not hold the arrival`() {
+        val result = match(
+            listOf(T),
+            emptyList(),
+            now = T + 3 * MINUTE,
+            notYetCaptured = listOf(row(1, T + 90 * SECOND)),
+        )
+
+        assertTrue(result.waiting.isEmpty())
+        assertEquals(listOf(T), result.deleted)
+    }
+
+    @Test
+    fun `21 a row both captured and listed as not yet captured only closes`() {
+        // Should the caller pass the same row in both lists, it counts as read.
+        val result = match(
+            listOf(T, T + SECOND),
+            listOf(row(1, T + 2 * SECOND)),
+            now = T + 3 * MINUTE,
+            notYetCaptured = listOf(row(1, T + 2 * SECOND)),
+        )
+
+        assertEquals(1, result.matched.size)
+        assertTrue(result.waiting.isEmpty())
+        assertEquals(1, result.deleted.size)
     }
 }

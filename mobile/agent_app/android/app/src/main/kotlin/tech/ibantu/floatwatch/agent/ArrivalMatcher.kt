@@ -1,73 +1,112 @@
 package tech.ibantu.floatwatch.agent
 
 /**
- * Decides which recorded SMS arrivals have their message in the inbox.
+ * Decides, for each recorded SMS arrival, whether FloatWatch has read its
+ * message.
  *
  * A pure function on numbers: arrival times, inbox ids and inbox times. No
  * Android, no storage, no logging, so it can be tested on the computer.
  *
- * Each arrival is matched to at most one inbox message whose time is within
- * [WINDOW_MS] of it, and each inbox message serves at most one arrival. An
- * unmatched arrival is still pending while it is at most [GRACE_MS] old (the
- * Messages app may still be saving it); older than that, its message was
- * deleted before FloatWatch could read it.
+ * An inbox message is its id and its time together: Android can give a new
+ * message the id of a deleted one, and with its new time it is a different
+ * message.
+ *
+ * Each arrival ends in exactly one of four lists:
+ * - matched: a message capture has read and saved ("captured") is within
+ *   [WINDOW_MS] of it. Each captured message closes at most one arrival.
+ * - waiting: no captured message, but a message still in the inbox that
+ *   capture has not reached yet is within [WINDOW_MS]. Capture will read it,
+ *   so the arrival waits, however old it is.
+ * - pending: neither, and at most [GRACE_MS] old (the Messages app may still
+ *   be saving it).
+ * - deleted: neither, and older than that: the message was deleted before
+ *   FloatWatch could read it.
  */
 object ArrivalMatcher {
 
     /** An arrival and an inbox message match when their times differ by at most this. */
     const val WINDOW_MS = 60_000L
 
-    /** An unmatched arrival older than this counts as deleted before reading. */
+    /** An arrival with no message found, older than this, counts as deleted before reading. */
     const val GRACE_MS = 120_000L
 
     /** One inbox message: its id and its time. Never its text. */
     data class InboxDate(val inboxId: Long, val dateMillis: Long)
 
-    /** An arrival and the inbox message it was matched to. */
-    data class Match(val arrivalMillis: Long, val inbox: InboxDate)
+    /** An arrival and the captured message that closed it. */
+    data class Match(val arrivalMillis: Long, val captured: InboxDate)
 
     /**
-     * [matched] in arrival order; [pending] and [deleted] are arrival times,
-     * oldest first. Every arrival given is in exactly one of the three.
+     * [matched] in arrival order; [waiting], [pending] and [deleted] are
+     * arrival times, oldest first. Every arrival given is in exactly one.
      */
     data class Result(
         val matched: List<Match>,
+        val waiting: List<Long>,
         val pending: List<Long>,
         val deleted: List<Long>,
     )
 
     /**
-     * Matches [arrivals] (times in milliseconds) to [inbox] messages at time
-     * [now]. Inbox messages in [alreadyMatched] were used by earlier checks
-     * and are never used again. A message is its id and its time together:
-     * Android can give a new message the id of a deleted one, and that new
-     * message, with its new time, is free to match.
+     * Judges [arrivals] (times in milliseconds) at time [now] against the
+     * [captured] messages and the inbox messages [notYetCaptured].
      *
      * Matching goes in time order: the oldest arrival takes the earliest free
-     * inbox message within [WINDOW_MS] of it, then the next arrival, and so
-     * on. With the same window for every arrival, this matches as many as any
-     * pairing can, so the fewest arrivals are flagged by mistake. Input order
-     * does not matter. Never throws.
+     * message within [WINDOW_MS] of it, then the next arrival, and so on.
+     * With the same window for every arrival, this pairs as many as any
+     * pairing can. Captured messages are tried first; only the arrivals left
+     * then try the messages not yet captured. Input order and repeated
+     * messages do not matter. Never throws.
      */
     fun match(
         arrivals: List<Long>,
-        inbox: List<InboxDate>,
-        alreadyMatched: Set<InboxDate>,
+        captured: List<InboxDate>,
+        notYetCaptured: List<InboxDate>,
         now: Long,
     ): Result {
+        val capturedRows = captured.distinct()
+        val capturedSet = capturedRows.toSet()
+        val uncapturedRows = notYetCaptured.distinct().filter { it !in capturedSet }
+
         val sortedArrivals = arrivals.sorted()
-        val candidates = inbox
-            .distinct()
-            .filter { it !in alreadyMatched }
-            .sortedWith(compareBy<InboxDate>({ it.dateMillis }, { it.inboxId }))
-        val used = BooleanArray(candidates.size)
+        val closing = pairInTimeOrder(sortedArrivals, capturedRows)
 
         val matched = ArrayList<Match>()
+        val left = ArrayList<Long>()
+        for ((i, arrival) in sortedArrivals.withIndex()) {
+            val row = closing[i]
+            if (row != null) matched.add(Match(arrival, row)) else left.add(arrival)
+        }
+
+        val holding = pairInTimeOrder(left, uncapturedRows)
+        val waiting = ArrayList<Long>()
         val pending = ArrayList<Long>()
         val deleted = ArrayList<Long>()
+        for ((i, arrival) in left.withIndex()) {
+            when {
+                holding[i] != null -> waiting.add(arrival)
+                // A negative age (an arrival "in the future" after the clock
+                // moved back) stays pending until the clock catches up.
+                now - arrival > GRACE_MS -> deleted.add(arrival)
+                else -> pending.add(arrival)
+            }
+        }
+        return Result(matched, waiting, pending, deleted)
+    }
 
-        // Inbox messages before this index are too early for the current
-        // arrival, and so for every later one too.
+    /**
+     * Pairs [sortedArrivals] with [rows] in time order, each row used at most
+     * once. The answer lines up with [sortedArrivals]: at each index, the row
+     * that arrival got, or null. Kept by index, so two arrivals in the same
+     * millisecond stay apart.
+     */
+    private fun pairInTimeOrder(sortedArrivals: List<Long>, rows: List<InboxDate>): List<InboxDate?> {
+        val candidates = rows.sortedWith(compareBy<InboxDate>({ it.dateMillis }, { it.inboxId }))
+        val used = BooleanArray(candidates.size)
+        val pairing = ArrayList<InboxDate?>(sortedArrivals.size)
+
+        // Rows before this index are too early for the current arrival, and
+        // so for every later one too.
         var start = 0
         for (arrival in sortedArrivals) {
             while (start < candidates.size &&
@@ -75,28 +114,18 @@ object ArrivalMatcher {
             ) {
                 start++
             }
-
-            var taken = -1
+            var taken: InboxDate? = null
             var i = start
             while (i < candidates.size && candidates[i].dateMillis <= arrival + WINDOW_MS) {
                 if (!used[i]) {
-                    taken = i
+                    used[i] = true
+                    taken = candidates[i]
                     break
                 }
                 i++
             }
-
-            when {
-                taken >= 0 -> {
-                    used[taken] = true
-                    matched.add(Match(arrival, candidates[taken]))
-                }
-                // A negative age (an arrival "in the future" after the clock
-                // moved back) stays pending until the clock catches up.
-                now - arrival > GRACE_MS -> deleted.add(arrival)
-                else -> pending.add(arrival)
-            }
+            pairing.add(taken)
         }
-        return Result(matched, pending, deleted)
+        return pairing
     }
 }
