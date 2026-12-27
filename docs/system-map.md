@@ -27,7 +27,7 @@ C:\dev\fw
 │   │   ├── test/                    Dart: debug screen tests
 │   │   └── android/app/src/
 │   │       ├── main/kotlin/…/agent/ Kotlin: SMS receiver, capture job, inbox reader, saved state, deleted-message check (see section 6)
-│   │       └── test/kotlin/…/agent/ Kotlin unit tests, run on the computer (the arrival matcher)
+│   │       └── test/kotlin/…/agent/ Kotlin unit tests, run on the computer (the arrival matcher and ledger)
 │   ├── owner_app/                   Owner app: for line owners (Android and iOS)
 │   └── packages/core/               floatwatch_core: shared code used by both apps
 │       ├── lib/
@@ -197,7 +197,9 @@ again next time.
 | `CaptureStore.kt` | What the app keeps between runs (see below), including the captured rows saved with each batch; the status is read as one snapshot |
 | `ArrivalMatcher.kt` | The deleted-message check's decision: read, waiting, pending or deleted for each arrival. Pure Kotlin, numbers only |
 | `ArrivalCheckWorker.kt` | Runs the check, after each capture run and 150 s after the latest arrival; retries while anything is left or a check failed |
+| `ArrivalLedger.kt` | The check's bookkeeping: arrival ids, the snapshot a check starts from, applying the verdicts and pruning the proof. Pure Kotlin, numbers only |
 | `ArrivalMatcherTest.kt` | 21 unit tests for the matcher (`.\gradlew.bat testDebugUnitTest` in `agent_app\android`) |
+| `ArrivalLedgerTest.kt` | 15 unit tests for the bookkeeping, including the clock moving back, the clock moving forward and a long pause before judging |
 | `SenderRules.kt` | The accepted senders |
 | `MainActivity.kt` | The SMS permission request, the debug screen's status, and `statusChanged` when a background job changes |
 
@@ -205,9 +207,10 @@ again next time.
 (the largest inbox id and the latest time processed, kept separately),
 totals by type, the last
 reference, and the last run's time, trigger, count and error code. For the
-deleted-message check: up to 500 arrival times still waiting to be judged,
-the captured rows (inbox id and inbox time) not yet used to close an arrival
-and still near the time of an arrival to judge, the count of
+deleted-message check: up to 500 arrivals still waiting to be judged (an id
+and a time each) and the next arrival id, the captured rows (inbox id and
+inbox time) not yet used to close an arrival, kept while within 60 seconds
+of an arrival still to judge or less than 2 minutes old, the count of
 messages deleted before reading, the arrival time of the last one, and how
 many arrivals were dropped because the list was full. **Never kept:**
 message text, names, numbers or amounts.
@@ -244,18 +247,30 @@ that only sends test messages. A release build has none.
 Finds an EcoCash message that arrived but was deleted before FloatWatch could
 read it, and shows it on the debug screen with its arrival time.
 
-1. **Arrival.** When the receiver accepts an SMS, it records the arrival
-   time (a number, nothing else) and queues a check for 150 seconds later.
-   Each new arrival moves that check back, so it runs after the latest one.
+1. **Arrival.** When the receiver accepts an SMS, it records the arrival:
+   an id (one more than the last) and the time, two numbers and nothing
+   else. It queues a check for 150 seconds later. Each new arrival moves
+   that check back, so it runs after the latest one.
 2. **Proof of reading.** Each batch capture saves also stores the id and
    time of every row in it, in the same write as the position, so the proof
-   survives a crash, a stopped run or a later deletion. A row is dropped only
-   once no arrival still to judge could need it, never to save space.
-3. **Check.** At the end of every capture run, and in the delayed check, the
-   app reads only the ids and times of EcoCash messages in the inbox (never
-   the address or the text). Then, in one locked step with capture's saves
-   held back, it reads the arrivals and proof as they are at that moment,
-   judges them, and saves the verdicts. Oldest arrival first, each is judged:
+   survives a crash, a stopped run or a later deletion. A row is kept while
+   it is within 60 seconds of an arrival still to judge, or less than 2
+   minutes old (its arrival may not be recorded yet); never dropped to save
+   space.
+3. **Check.** At the end of every capture run, and in the delayed check, in
+   three steps:
+   - **Snapshot.** The last arrival id handed out and the time.
+   - **Inbox read.** Only the ids and times of EcoCash messages in the inbox
+     (never the address or the text).
+   - **Judge.** In one locked step with capture's saves held back, it reads
+     the arrivals and proof as they are at that moment, judges only the
+     arrivals recorded before the snapshot, at the snapshot's time, and
+     saves the verdicts. An arrival recorded during the read, a clock that
+     jumps either way, or a long pause before judging can therefore never
+     make an arrival look older than the inbox list it is judged against.
+     Such arrivals wait for the next check.
+
+   Oldest arrival first, each is judged:
    - **read**: a captured row is within 60 seconds of it. That row is used
      up, so it can never close another arrival;
    - **waiting**: no captured row, but a row still in the inbox that capture
@@ -263,7 +278,8 @@ read it, and shows it on the debug screen with its arrival time.
      arrival waits, however old it is;
    - **deleted before reading**: neither, and older than 2 minutes (the
      Messages app may still be saving a younger one).
-4. **Follow-up.** While anything is waiting, or a check failed, the delayed
+4. **Follow-up.** While anything is waiting, too young to judge or left
+   for the next check, or a check failed, the delayed
    check tries again, first after 150 seconds and then with longer gaps (at
    most 5 hours). A new SMS starts it afresh, and a capture run whose own
    check left something queues one if none is queued. The delayed check only
@@ -295,9 +311,13 @@ it. Its numbers are already captured.
   before reading. This can happen only just after SMS access is first given.
 - If capture keeps failing, an arrival stays "Waiting to confirm": shown, not
   hidden. The delayed check keeps retrying, at most 5 hours apart.
-- Captured rows have no count limit: they are kept while an arrival near
-  their time is still to judge. The list is bounded by the arrival list (at
-  most 500, oldest dropped first, which lets old rows go too).
+- Captured rows have no count limit: they are kept while within 60 seconds
+  of an arrival still to judge, or less than 2 minutes old. The list is
+  bounded by the arrival list (at most 500, oldest dropped first, which lets
+  old rows go too).
+- Arrivals saved by the build before arrival ids have no id. They are read
+  with id 0 and judged by the first check; a one-time change of the stored
+  format.
 - If EcoCash's stored address does not match the accepted sender, every
   message looks deleted. A flood of flags means an address mismatch (a Task
   4b check).
@@ -308,7 +328,7 @@ it. Its numbers are already captured.
   and its own proof of reading.
 - The receiver writes each arrival with a synchronous save (`commit()`) on
   purpose, so it is on disk before Android can stop the app. The file holds
-  at most 500 numbers, well inside a receiver's time limit.
+  at most 500 pairs of numbers, well inside a receiver's time limit.
 
 ---
 

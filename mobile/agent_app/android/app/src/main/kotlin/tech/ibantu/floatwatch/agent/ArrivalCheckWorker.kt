@@ -73,12 +73,19 @@ class ArrivalCheckWorker(context: Context, params: WorkerParameters) :
         }
 
         /**
-         * Judges the pending arrivals and saves the result. [trigger] is for
-         * the log only. Returns true when another look is needed: the inbox
-         * read or the save failed, or an arrival is still waiting for capture
-         * or too young to judge. Returns false when everything is settled, or
-         * SMS permission is missing (the next app start handles that). Never
-         * throws; on any failure the arrivals stay pending.
+         * Judges the pending arrivals and saves the result, in three steps:
+         * a snapshot (the last arrival id handed out and the time), the inbox
+         * read, then the verdicts, worked out and saved in one locked step.
+         * Only arrivals recorded before the snapshot are judged, as at its
+         * time; arrivals recorded later wait for the next check (see
+         * [ArrivalLedger]). [trigger] is for the log only.
+         *
+         * Returns true when another look is needed: the inbox read or the
+         * save failed, or an arrival is still waiting for capture, too young
+         * to judge, or recorded after the snapshot. Returns false when
+         * everything is settled, or SMS permission is missing (the next app
+         * start handles that). Never throws; on any failure the arrivals stay
+         * pending.
          */
         fun check(context: Context, trigger: String): Boolean {
             val app = context.applicationContext
@@ -91,27 +98,30 @@ class ArrivalCheckWorker(context: Context, params: WorkerParameters) :
             synchronized(CHECK_LOCK) {
                 try {
                     val store = CaptureStore(app)
-                    val oldest = store.oldestPending() ?: return false
+                    // Step 1, before the inbox is read: which arrivals this
+                    // check may judge, and the time it judges them at.
+                    val snapshot = store.startCheck()
+                    val oldest = snapshot.oldestMillis ?: return false
 
-                    // Taken before the inbox is read, so the inbox is at
-                    // least as new as the time arrivals are judged by.
-                    val now = System.currentTimeMillis()
+                    // Step 2: inbox ids and times only.
                     val inbox = InboxReader(app).datesSince(oldest - ArrivalMatcher.GRACE_MS)
 
-                    // The verdicts are worked out and saved in one locked
+                    // Step 3: verdicts worked out and saved in one locked
                     // step, on the arrivals and proof as they are then.
-                    val result = store.judgeArrivals(inbox, now)
-                    if (result == null) {
+                    val judged = store.judgeArrivals(inbox, snapshot)
+                    if (judged == null) {
                         Log.w(TAG, "arrival check failed: trigger=$trigger error=${CaptureStore.ERROR_STORE_FAILED}")
                         return true
                     }
+                    val result = judged.result
                     Log.i(
                         TAG,
                         "arrival check: trigger=$trigger matched=${result.matched.size} " +
                             "waiting=${result.waiting.size} pending=${result.pending.size} " +
-                            "deleted=${result.deleted.size}",
+                            "deleted=${result.deleted.size} deferred=${judged.deferred}",
                     )
-                    return result.waiting.isNotEmpty() || result.pending.isNotEmpty()
+                    return result.waiting.isNotEmpty() || result.pending.isNotEmpty() ||
+                        judged.deferred > 0
                 } catch (e: SecurityException) {
                     Log.w(TAG, "arrival check failed: trigger=$trigger error=${CaptureStore.ERROR_NO_PERMISSION}")
                     return false

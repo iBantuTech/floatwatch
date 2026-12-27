@@ -10,9 +10,10 @@ import org.json.JSONObject
  * SharedPreferences (a small key-value file only this app can read).
  *
  * Holds counts, times, a trigger, an error code and the last reference,
- * plus, for the deleted-message check, SMS arrival times and the ids and
- * times of inbox messages capture has saved. Never message content. Writes
- * use commit(), so the job reports success only once the values are on disk.
+ * plus, for the deleted-message check, SMS arrivals (an id and a time each)
+ * and the ids and times of inbox messages capture has saved. Never message
+ * content. Writes use commit(), so the job reports success only once the
+ * values are on disk. The check's bookkeeping is in [ArrivalLedger].
  */
 class CaptureStore(context: Context) {
 
@@ -66,11 +67,11 @@ class CaptureStore(context: Context) {
         val edit = prefs.edit()
 
         if (savedRows.isNotEmpty()) {
-            val floor = proofFloor(readTimes(prefs.getString(K_PENDING_ARRIVALS, null)), now)
-            val rows = (readRows(prefs.getString(K_CAPTURED_ROWS, null)) + savedRows)
-                .distinct()
-                .filter { it.dateMillis >= floor }
-                .sortedBy { it.dateMillis }
+            val rows = ArrivalLedger.prune(
+                (readRows(prefs.getString(K_CAPTURED_ROWS, null)) + savedRows).distinct(),
+                readArrivals(prefs.getString(K_PENDING_ARRIVALS, null)),
+                now,
+            ).sortedBy { it.dateMillis }
             edit.putString(K_CAPTURED_ROWS, rowsJson(rows))
         }
 
@@ -123,83 +124,81 @@ class CaptureStore(context: Context) {
             .commit()
 
     /**
-     * Records that an SMS from an accepted sender arrived at [timeMillis].
-     * Only the time is kept. The list holds at most [MAX_PENDING_ARRIVALS];
-     * beyond that the oldest are dropped and counted in `arrivals_overflow`.
+     * Records that an SMS from an accepted sender arrived at [timeMillis],
+     * with the next arrival id. Only the id and the time are kept. The list
+     * holds at most [ArrivalLedger.MAX_ARRIVALS]; beyond that the oldest are
+     * dropped and counted in `arrivals_overflow`.
      */
     fun recordArrival(timeMillis: Long): Boolean = synchronized(ARRIVALS_LOCK) {
         if (timeMillis <= 0L) return@synchronized false
-        val times = (readTimes(prefs.getString(K_PENDING_ARRIVALS, null)) + timeMillis).sorted()
-        val dropped = (times.size - MAX_PENDING_ARRIVALS).coerceAtLeast(0)
-        val edit = prefs.edit().putString(K_PENDING_ARRIVALS, timesJson(times.drop(dropped)))
-        if (dropped > 0) {
-            edit.putLong(K_ARRIVALS_OVERFLOW, prefs.getLong(K_ARRIVALS_OVERFLOW, 0L) + dropped)
+        val recorded = ArrivalLedger.record(
+            readArrivals(prefs.getString(K_PENDING_ARRIVALS, null)),
+            nextArrivalId(),
+            timeMillis,
+        )
+        val edit = prefs.edit()
+            .putString(K_PENDING_ARRIVALS, arrivalsJson(recorded.arrivals))
+            .putLong(K_ARRIVAL_SEQ, recorded.nextId)
+        if (recorded.dropped > 0) {
+            edit.putLong(K_ARRIVALS_OVERFLOW, prefs.getLong(K_ARRIVALS_OVERFLOW, 0L) + recorded.dropped)
         }
         edit.commit()
     }
 
-    /** The oldest arrival still to judge, or null when there is none. */
-    fun oldestPending(): Long? = synchronized(ARRIVALS_LOCK) {
-        readTimes(prefs.getString(K_PENDING_ARRIVALS, null)).firstOrNull()
+    /**
+     * Step 1 of a check: the last arrival id handed out and the time, read
+     * now under the lock. Only arrivals up to that id are judged, as at that
+     * time (see [ArrivalLedger]).
+     */
+    fun startCheck(): ArrivalLedger.Snapshot = synchronized(ARRIVALS_LOCK) {
+        ArrivalLedger.snapshot(
+            readArrivals(prefs.getString(K_PENDING_ARRIVALS, null)),
+            nextArrivalId(),
+            System.currentTimeMillis(),
+        )
     }
 
     /**
-     * Judges every arrival still to judge, at [now], and saves the verdicts,
-     * all in one locked step. [inbox] holds the ids and times of the inbox
-     * messages the check has just read.
+     * Step 3 of a check: judges the arrivals recorded before [snapshot] and
+     * saves the verdicts, all in one locked step. [inbox] holds the ids and
+     * times of the inbox messages read in step 2.
      *
-     * The arrivals, the captured rows and the position are read here, under
-     * the same lock capture saves under, so a batch saved after [inbox] was
-     * read still counts as proof, and every verdict applies to exactly the
-     * list it was made on. A row in [inbox] deleted since can only keep an
-     * arrival waiting, never flag it.
-     *
-     * Closed and deleted arrivals are removed; waiting and pending ones stay.
-     * Each captured row that closed an arrival is used up. Captured rows no
-     * arrival still to judge could need are dropped. Returns the verdicts, or
-     * null when the save did not reach the disk (nothing is changed then).
+     * The arrivals, the proof and the position are read here, under the same
+     * lock capture saves under, so proof saved after the inbox read still
+     * counts, and every verdict applies to exactly the arrival it was made
+     * for. Returns the outcome, or null when the save did not reach the disk
+     * (nothing is changed then).
      */
-    fun judgeArrivals(inbox: List<ArrivalMatcher.InboxDate>, now: Long): ArrivalMatcher.Result? =
-        synchronized(ARRIVALS_LOCK) {
-            val pending = readTimes(prefs.getString(K_PENDING_ARRIVALS, null))
-            val captured = readRows(prefs.getString(K_CAPTURED_ROWS, null))
-            val position = position()
-
-            // Rows capture has not reached: past either mark of the position,
-            // the same rule capture reads by. Before the first run there is
-            // no position, so none is reached.
-            val notYetCaptured = if (position == null) {
-                inbox
-            } else {
-                inbox.filter { it.inboxId > position.inboxId || it.dateMillis > position.dateMillis }
-            }
-            val result = ArrivalMatcher.match(pending, captured, notYetCaptured, now)
-
-            val remaining = pending.toMutableList()
-            val capturedLeft = captured.toMutableList()
-            for (match in result.matched) {
-                remaining.remove(match.arrivalMillis)
-                capturedLeft.remove(match.captured)
-            }
-            for (arrival in result.deleted) remaining.remove(arrival)
-
-            val floor = proofFloor(remaining, now)
-            val edit = prefs.edit()
-                .putString(K_PENDING_ARRIVALS, timesJson(remaining))
-                .putString(K_CAPTURED_ROWS, rowsJson(capturedLeft.filter { it.dateMillis >= floor }))
-                // Left by an earlier build of this branch; no longer used.
-                .remove(K_RECENT_MATCHES)
-            if (result.deleted.isNotEmpty()) {
-                edit.putLong(
-                    K_DELETED_BEFORE_READ,
-                    prefs.getLong(K_DELETED_BEFORE_READ, 0L) + result.deleted.size,
-                ).putLong(
+    fun judgeArrivals(
+        inbox: List<ArrivalMatcher.InboxDate>,
+        snapshot: ArrivalLedger.Snapshot,
+    ): ArrivalLedger.Judged? = synchronized(ARRIVALS_LOCK) {
+        val position = position()
+        val judged = ArrivalLedger.judge(
+            readArrivals(prefs.getString(K_PENDING_ARRIVALS, null)),
+            readRows(prefs.getString(K_CAPTURED_ROWS, null)),
+            position?.let { ArrivalLedger.Mark(inboxId = it.inboxId, dateMillis = it.dateMillis) },
+            inbox,
+            snapshot,
+        )
+        val deleted = judged.result.deleted
+        val edit = prefs.edit()
+            .putString(K_PENDING_ARRIVALS, arrivalsJson(judged.arrivals))
+            .putString(K_CAPTURED_ROWS, rowsJson(judged.captured))
+            // Left by an earlier build of this branch; no longer used.
+            .remove(K_RECENT_MATCHES)
+        if (deleted.isNotEmpty()) {
+            edit.putLong(K_DELETED_BEFORE_READ, prefs.getLong(K_DELETED_BEFORE_READ, 0L) + deleted.size)
+                .putLong(
                     K_LAST_DELETED_ARRIVAL_AT,
-                    maxOf(result.deleted.max(), prefs.getLong(K_LAST_DELETED_ARRIVAL_AT, Long.MIN_VALUE)),
+                    maxOf(deleted.max(), prefs.getLong(K_LAST_DELETED_ARRIVAL_AT, Long.MIN_VALUE)),
                 )
-            }
-            if (edit.commit()) result else null
         }
+        if (edit.commit()) judged else null
+    }
+
+    /** The next arrival id to hand out; ids start at 1 (old entries have 0). */
+    private fun nextArrivalId(): Long = prefs.getLong(K_ARRIVAL_SEQ, 1L).coerceAtLeast(1L)
 
     /**
      * Everything above, for the debug screen. Absent values are null. Every
@@ -226,7 +225,7 @@ class CaptureStore(context: Context) {
             "last_error" to string(K_LAST_ERROR),
             "last_reference" to string(K_LAST_REFERENCE),
             "last_capture_at" to long(K_LAST_CAPTURE_AT),
-            "pending_arrivals" to readTimes(string(K_PENDING_ARRIVALS)).size.toLong(),
+            "pending_arrivals" to readArrivals(string(K_PENDING_ARRIVALS)).size.toLong(),
             "deleted_before_read" to (long(K_DELETED_BEFORE_READ) ?: 0L),
             "last_deleted_arrival_at" to long(K_LAST_DELETED_ARRIVAL_AT),
             "arrivals_overflow" to (long(K_ARRIVALS_OVERFLOW) ?: 0L),
@@ -285,13 +284,12 @@ class CaptureStore(context: Context) {
         private const val K_LAST_REFERENCE = "last_reference"
         private const val K_LAST_CAPTURE_AT = "last_capture_at"
         private const val K_PENDING_ARRIVALS = "pending_arrivals"
+        private const val K_ARRIVAL_SEQ = "arrival_seq"
         private const val K_CAPTURED_ROWS = "captured_rows"
         private const val K_RECENT_MATCHES = "recent_matches"
         private const val K_DELETED_BEFORE_READ = "deleted_before_read"
         private const val K_LAST_DELETED_ARRIVAL_AT = "last_deleted_arrival_at"
         private const val K_ARRIVALS_OVERFLOW = "arrivals_overflow"
-
-        const val MAX_PENDING_ARRIVALS = 500
 
         /**
          * Guards every read-change-write of the arrival values and the
@@ -304,24 +302,32 @@ class CaptureStore(context: Context) {
         private val REFERENCE = Regex("""^[A-Z]{2}\d{6}\.\d{4}\.T\d{7}$""")
         private val TYPE_NAME = Regex("""^[a-z_]{1,40}$""")
 
-        /** Stored arrival times, oldest first; anything damaged or not above 0 is left out. */
-        private fun readTimes(stored: String?): List<Long> =
+        /**
+         * Stored arrivals, `[id, time]` pairs, oldest first. A bare number is
+         * an entry stored before ids existed and gets id 0. Anything damaged,
+         * or with a time not above 0, is left out.
+         */
+        private fun readArrivals(stored: String?): List<ArrivalLedger.Arrival> =
             try {
                 val json = JSONArray(stored ?: "[]")
-                (0 until json.length()).map { json.optLong(it, 0L) }.filter { it > 0L }.sorted()
+                (0 until json.length()).mapNotNull { i ->
+                    val pair = json.optJSONArray(i)
+                    val arrival = if (pair != null) {
+                        ArrivalLedger.Arrival(pair.optLong(0, -1L), pair.optLong(1, 0L))
+                    } else {
+                        ArrivalLedger.Arrival(0L, json.optLong(i, 0L))
+                    }
+                    arrival.takeIf { it.id >= 0L && it.timeMillis > 0L }
+                }.sortedWith(compareBy({ it.timeMillis }, { it.id }))
             } catch (e: org.json.JSONException) {
                 emptyList()
             }
 
-        private fun timesJson(times: List<Long>): String = JSONArray(times).toString()
-
-        /**
-         * Captured rows older than this cannot be within the window of any
-         * arrival in [pending], nor of one recorded from [now] on, so they
-         * are no longer needed as proof.
-         */
-        private fun proofFloor(pending: List<Long>, now: Long): Long =
-            minOf(pending.minOrNull() ?: now, now) - ArrivalMatcher.GRACE_MS
+        private fun arrivalsJson(arrivals: List<ArrivalLedger.Arrival>): String {
+            val json = JSONArray()
+            for (a in arrivals) json.put(JSONArray().put(a.id).put(a.timeMillis))
+            return json.toString()
+        }
 
         /** Stored `[inbox id, inbox time]` pairs; anything damaged or not above 0 is left out. */
         private fun readRows(stored: String?): List<ArrivalMatcher.InboxDate> =
