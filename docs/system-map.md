@@ -199,7 +199,7 @@ again next time.
 | `ArrivalCheckWorker.kt` | Runs the check, after each capture run and 150 s after the latest arrival; retries while anything is left or a check failed |
 | `ArrivalLedger.kt` | The check's bookkeeping: arrival ids, the snapshot a check starts from, applying the verdicts and pruning the proof. Pure Kotlin, numbers only |
 | `ArrivalMatcherTest.kt` | 22 unit tests for the matcher (`.\gradlew.bat testDebugUnitTest` in `agent_app\android`). On a fresh clone, run `flutter build apk --debug` in `agent_app` once first: Flutter writes the git-ignored Gradle wrapper and `local.properties` |
-| `ArrivalLedgerTest.kt` | 17 unit tests for the bookkeeping, including the clock moving back, the clock moving forward, a long pause before judging, a capture run in progress and a deferred arrival's proof after the clock moved back |
+| `ArrivalLedgerTest.kt` | 18 unit tests for the bookkeeping, including the clock moving back, the clock moving forward, a long pause before judging, a capture run in progress, a deferred arrival's proof after the clock moved back, and a deferred arrival whose message was not read |
 | `SenderRules.kt` | The accepted senders |
 | `MainActivity.kt` | The SMS permission request, the debug screen's status, and `statusChanged` when a background job changes |
 
@@ -243,7 +243,9 @@ that only sends test messages. A release build has none.
   or pairing is for the planner.
 - A message with a reused inbox id is caught by its time only. It can still
   be missed if the phone's clock was moved back, or if a message just read
-  is deleted and its id reused within the same millisecond.
+  is deleted and its id reused within the same millisecond; the
+  deleted-message check then counts it as deleted before reading, which at
+  least shows the message was missed.
 - An unknown message is counted, but its skeleton is not kept yet.
 - Tested on Android 10 only (the Samsung); Android 13+ is Task 4b.
 
@@ -275,7 +277,9 @@ read it, and shows it on the debug screen with its arrival time.
      make an arrival look older than the inbox list it is judged against.
      Such arrivals wait for the next check. They still take part in the
      matching, so no judged arrival can take their message, but they get
-     no verdict until the next check. If a capture run is in
+     no verdict until the next check. Their own message may lie outside
+     this check's read, so they can hold an arrival's deletion back for a
+     fresh read, never cause one. If a capture run is in
      progress, it judges nothing and tries again later; the capture run
      makes its own check once its batches are saved.
 

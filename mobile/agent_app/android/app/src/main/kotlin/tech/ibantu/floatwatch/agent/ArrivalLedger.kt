@@ -47,8 +47,8 @@ object ArrivalLedger {
     /**
      * After [judge]: the arrivals still waiting, the proof left, the verdicts
      * for the arrivals judged, and how many arrivals were left for the next
-     * check: recorded after the snapshot, or every arrival while a capture
-     * run was in progress.
+     * check: recorded after the snapshot, held back because only those made
+     * it look deleted, or every arrival while a capture run was in progress.
      */
     data class Judged(
         val arrivals: List<Arrival>,
@@ -134,6 +134,25 @@ object ArrivalLedger {
             snapshot.nowMillis,
         )
 
+        // The same match with the snapshot's arrivals only. Every row near one
+        // of them is in the inbox read (it starts 2 minutes before the oldest),
+        // so this is accurate for them. A deferred arrival's own row may not
+        // have been read, so it may hold a deletion back, never cause one: an
+        // arrival deleted only when the deferred ones take part waits for a
+        // fresh read. Skipped when nothing is deferred (it would be the same).
+        val inSnapshot = ordered.filter { it.id <= snapshot.lastId }
+        val ownOutcomes = if (inSnapshot.size == ordered.size) {
+            outcomes
+        } else {
+            ArrivalMatcher.judgeEach(
+                inSnapshot.map { it.timeMillis },
+                captured,
+                notYetCaptured,
+                snapshot.nowMillis,
+            )
+        }
+        var own = 0 // index into inSnapshot and ownOutcomes
+
         val remaining = ArrayList<Arrival>()
         val proofLeft = captured.toMutableList()
         val matched = ArrayList<ArrivalMatcher.Match>()
@@ -146,6 +165,14 @@ object ArrivalLedger {
             if (arrival.id > snapshot.lastId) {
                 // Recorded after the snapshot: no verdict yet, and the
                 // message it took stays as its proof.
+                remaining.add(arrival)
+                deferred++
+                continue
+            }
+            val ownKind = ownOutcomes[own++].kind
+            if (outcome.kind == ArrivalMatcher.Kind.DELETED && ownKind != ArrivalMatcher.Kind.DELETED) {
+                // Deleted only because a deferred arrival took its message:
+                // no verdict until a fresh read.
                 remaining.add(arrival)
                 deferred++
                 continue

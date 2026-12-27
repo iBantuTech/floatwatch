@@ -284,4 +284,44 @@ class ArrivalLedgerTest {
         assertTrue(again.result.deleted.isEmpty())
         assertTrue(again.arrivals.isEmpty())
     }
+
+    @Test
+    fun `18 clock moved back - a deferred arrival whose row was not read cannot get a judged arrival flagged`() {
+        // Arrival 1 at +100 s is in the snapshot; its message (+55 s) was
+        // captured. Arrival 2 is recorded after the snapshot, but the clock
+        // moved back, so its time is +0 s. Its own message (-50 s) is still in
+        // the inbox but below where this check's read started (2 minutes
+        // before +100 s), so this check never saw it. Arrival 2 is older and
+        // picks first, taking +55 s; arrival 1 would then look deleted.
+        val first = a(1, T + 100 * SECOND)
+        val snapshot = ArrivalLedger.snapshot(listOf(first), nextId = 2, nowMillis = T + 5 * MINUTE)
+        val now = ArrivalLedger.record(listOf(first), nextId = 2, timeMillis = T).arrivals
+        val captured = listOf(row(1, T + 55 * SECOND))
+
+        val judged = judge(now, snapshot, captured = captured)
+
+        // Arrival 1 is held for a fresh read, not flagged.
+        assertTrue(judged.result.deleted.isEmpty())
+        assertTrue(judged.result.matched.isEmpty())
+        assertEquals(2, judged.deferred)
+        assertEquals(listOf(a(2, T), first), judged.arrivals)
+        assertEquals(captured, judged.captured)
+
+        // The next check reads from 2 minutes before +0 s, so it sees arrival
+        // 2's message, which capture has not reached yet.
+        val next = ArrivalLedger.snapshot(judged.arrivals, nextId = 3, nowMillis = T + 6 * MINUTE)
+        val again = judge(
+            judged.arrivals,
+            next,
+            captured = judged.captured,
+            inbox = listOf(row(51, T - 50 * SECOND)),
+            mark = ArrivalLedger.Mark(inboxId = 50, dateMillis = T - 10 * MINUTE),
+        )
+
+        assertEquals(1L, again.result.matched.single().captured.inboxId)
+        assertEquals(listOf(T), again.result.waiting)
+        assertTrue(again.result.deleted.isEmpty())
+        assertEquals(0, again.deferred)
+        assertEquals(listOf(a(2, T)), again.arrivals)
+    }
 }
