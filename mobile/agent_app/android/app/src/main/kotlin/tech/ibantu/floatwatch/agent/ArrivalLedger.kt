@@ -87,6 +87,10 @@ object ArrivalLedger {
      * past [mark] (or all, when [mark] is null: no first run yet) have not
      * been reached by capture and keep an arrival waiting.
      *
+     * Arrivals recorded after the snapshot take part in the matching, so no
+     * judged arrival can take their proof, but get no verdict until the next
+     * check; a message one of them took is not used up.
+     *
      * Closed and deleted arrivals are removed, one entry per verdict (id and
      * time together); waiting, pending and later arrivals stay. Proof that
      * closed an arrival is used up, and the rest is pruned ([prune]).
@@ -111,43 +115,68 @@ object ArrivalLedger {
                 deferred = arrivals.size,
             )
         }
-        val (judgeable, later) = arrivals.partition { it.id <= snapshot.lastId }
         val notYetCaptured = if (mark == null) {
             inbox
         } else {
             inbox.filter { it.inboxId > mark.inboxId || it.dateMillis > mark.dateMillis }
         }
 
-        // The matcher works on times. Each verdict is put back on one judged
-        // arrival with that time, in order, so two arrivals in the same
-        // millisecond are told apart, and arrivals recorded later are never
-        // touched.
-        val ordered = judgeable.sortedWith(ORDER)
-        val result = ArrivalMatcher.match(
+        // Every arrival takes part in the matching, those recorded after the
+        // snapshot too, so no judged arrival can take a message that belongs
+        // to one of them (possible after the clock moved back). Only arrivals
+        // inside the snapshot get a verdict; each outcome lines up with its
+        // arrival, so arrivals in the same millisecond stay apart.
+        val ordered = arrivals.sortedWith(ORDER)
+        val outcomes = ArrivalMatcher.judgeEach(
             ordered.map { it.timeMillis },
             captured,
             notYetCaptured,
             snapshot.nowMillis,
         )
 
-        val byTime = HashMap<Long, ArrayDeque<Arrival>>()
-        for (arrival in ordered) byTime.getOrPut(arrival.timeMillis) { ArrayDeque() }.addLast(arrival)
-        val remaining = arrivals.sortedWith(ORDER).toMutableList()
-        fun removeOne(time: Long) {
-            // One entry each (id and time together): old entries all share id 0.
-            byTime[time]?.removeFirstOrNull()?.let { remaining.remove(it) }
-        }
-        result.matched.forEach { removeOne(it.arrivalMillis) }
-        result.deleted.forEach { removeOne(it) }
-
+        val remaining = ArrayList<Arrival>()
         val proofLeft = captured.toMutableList()
-        for (match in result.matched) proofLeft.remove(match.captured)
+        val matched = ArrayList<ArrivalMatcher.Match>()
+        val waiting = ArrayList<Long>()
+        val pending = ArrayList<Long>()
+        val deleted = ArrayList<Long>()
+        var deferred = 0
+        for ((i, arrival) in ordered.withIndex()) {
+            val outcome = outcomes[i]
+            if (arrival.id > snapshot.lastId) {
+                // Recorded after the snapshot: no verdict yet, and the
+                // message it took stays as its proof.
+                remaining.add(arrival)
+                deferred++
+                continue
+            }
+            when (outcome.kind) {
+                ArrivalMatcher.Kind.MATCHED -> {
+                    val row = outcome.row
+                    if (row != null) {
+                        matched.add(ArrivalMatcher.Match(arrival.timeMillis, row))
+                        proofLeft.remove(row)
+                    } else {
+                        remaining.add(arrival) // cannot happen; never drop an arrival unjudged
+                    }
+                }
+                ArrivalMatcher.Kind.WAITING -> {
+                    waiting.add(arrival.timeMillis)
+                    remaining.add(arrival)
+                }
+                ArrivalMatcher.Kind.PENDING -> {
+                    pending.add(arrival.timeMillis)
+                    remaining.add(arrival)
+                }
+                ArrivalMatcher.Kind.DELETED -> deleted.add(arrival.timeMillis)
+            }
+        }
 
         return Judged(
             arrivals = remaining,
             captured = prune(proofLeft, remaining, snapshot.nowMillis),
-            result = result,
-            deferred = later.size,
+            result = ArrivalMatcher.Result(matched, waiting, pending, deleted),
+            deferred = deferred,
         )
     }
 

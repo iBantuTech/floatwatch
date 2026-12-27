@@ -198,8 +198,8 @@ again next time.
 | `ArrivalMatcher.kt` | The deleted-message check's decision: read, waiting, pending or deleted for each arrival. Pure Kotlin, numbers only |
 | `ArrivalCheckWorker.kt` | Runs the check, after each capture run and 150 s after the latest arrival; retries while anything is left or a check failed |
 | `ArrivalLedger.kt` | The check's bookkeeping: arrival ids, the snapshot a check starts from, applying the verdicts and pruning the proof. Pure Kotlin, numbers only |
-| `ArrivalMatcherTest.kt` | 22 unit tests for the matcher (`.\gradlew.bat testDebugUnitTest` in `agent_app\android`) |
-| `ArrivalLedgerTest.kt` | 16 unit tests for the bookkeeping, including the clock moving back, the clock moving forward, a long pause before judging and a capture run in progress |
+| `ArrivalMatcherTest.kt` | 22 unit tests for the matcher (`.\gradlew.bat testDebugUnitTest` in `agent_app\android`). On a fresh clone, run `flutter build apk --debug` in `agent_app` once first: Flutter writes the git-ignored Gradle wrapper and `local.properties` |
+| `ArrivalLedgerTest.kt` | 17 unit tests for the bookkeeping, including the clock moving back, the clock moving forward, a long pause before judging, a capture run in progress and a deferred arrival's proof after the clock moved back |
 | `SenderRules.kt` | The accepted senders |
 | `MainActivity.kt` | The SMS permission request, the debug screen's status, and `statusChanged` when a background job changes |
 
@@ -231,6 +231,11 @@ that only sends test messages. A release build has none.
   a later save can still write it, so that batch may not be read again.
   Today only counts are affected. The transaction store must save the
   position in the same database transaction as the transactions.
+  This also holds for the deleted-message check: a verdict that did not
+  reach the disk can look settled. The next successful save writes it,
+  since the whole file is written each time; if the app is stopped first,
+  the old arrivals come back and are judged again at the next SMS or app
+  start.
 - A batch can go over 200 messages only when messages share the same
   millisecond.
 - A message already in the inbox when the first run sets its start counts
@@ -268,7 +273,9 @@ read it, and shows it on the debug screen with its arrival time.
      saves the verdicts. An arrival recorded during the read, a clock that
      jumps either way, or a long pause before judging can therefore never
      make an arrival look older than the inbox list it is judged against.
-     Such arrivals wait for the next check. If a capture run is in
+     Such arrivals wait for the next check. They still take part in the
+     matching, so no judged arrival can take their message, but they get
+     no verdict until the next check. If a capture run is in
      progress, it judges nothing and tries again later; the capture run
      makes its own check once its batches are saved.
 
@@ -325,9 +332,6 @@ it. Its numbers are already captured.
 - If the phone's clock jumps forward more than 2 minutes in the
   milliseconds between capture saving a message and the receiver recording
   its arrival, the proof can be dropped and the arrival flagged by mistake.
-- After the phone's clock is moved back, an arrival recorded after a
-  check's snapshot can be older than one being judged, and a captured row
-  may then go to the wrong one: the count stays right, "last at" may not.
 - Arrivals saved by the build before arrival ids have no id. They are read
   with id 0 and judged by the first check; a one-time change of the stored
   format.

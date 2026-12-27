@@ -255,4 +255,33 @@ class ArrivalLedgerTest {
         assertEquals(arrivals, judged.arrivals)
         assertEquals(captured, judged.captured)
     }
+
+    @Test
+    fun `17 clock moved back - a deferred arrival keeps its proof for the next check`() {
+        // Arrival 1 at +100 s is in the snapshot. Arrival 2 is recorded after
+        // it, but the clock moved back, so its time (+30 s) is earlier. Capture
+        // saved both messages: +45 s (arrival 2's) and +100 s (arrival 1's).
+        // Arrival 1 must not take +45 s, or arrival 2 is left with nothing in
+        // its window and flagged although both messages were read.
+        val first = a(1, T + 100 * SECOND)
+        val snapshot = ArrivalLedger.snapshot(listOf(first), nextId = 2, nowMillis = T + 3 * MINUTE)
+        val now = ArrivalLedger.record(listOf(first), nextId = 2, timeMillis = T + 30 * SECOND).arrivals
+        val captured = listOf(row(1, T + 100 * SECOND), row(2, T + 45 * SECOND))
+
+        val judged = judge(now, snapshot, captured = captured)
+
+        assertEquals(1L, judged.result.matched.single().captured.inboxId)
+        assertTrue(judged.result.deleted.isEmpty())
+        assertEquals(1, judged.deferred)
+        assertEquals(listOf(a(2, T + 30 * SECOND)), judged.arrivals)
+        assertEquals(listOf(row(2, T + 45 * SECOND)), judged.captured)
+
+        // The next check judges arrival 2 with the proof kept for it.
+        val next = ArrivalLedger.snapshot(judged.arrivals, nextId = 3, nowMillis = T + 5 * MINUTE)
+        val again = judge(judged.arrivals, next, captured = judged.captured)
+
+        assertEquals(2L, again.result.matched.single().captured.inboxId)
+        assertTrue(again.result.deleted.isEmpty())
+        assertTrue(again.arrivals.isEmpty())
+    }
 }

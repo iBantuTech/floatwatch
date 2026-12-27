@@ -39,6 +39,16 @@ object ArrivalMatcher {
     /** An arrival and the captured message that closed it. */
     data class Match(val arrivalMillis: Long, val captured: InboxDate)
 
+    /** The four outcomes an arrival can have; see the list above. */
+    enum class Kind { MATCHED, WAITING, PENDING, DELETED }
+
+    /**
+     * One arrival's outcome: its [kind] and the message it took ([row]: a
+     * captured message when matched, a not-yet-captured one when waiting,
+     * null when pending or deleted).
+     */
+    data class Outcome(val kind: Kind, val row: InboxDate?)
+
     /**
      * [matched] in arrival order; [waiting], [pending] and [deleted] are
      * arrival times, oldest first. Every arrival given is in exactly one.
@@ -70,29 +80,54 @@ object ArrivalMatcher {
         notYetCaptured: List<InboxDate>,
         now: Long,
     ): Result {
-        val capturedRows = captured.distinct()
-        val capturedSet = capturedRows.toSet()
-        val uncapturedRows = notYetCaptured.distinct().filter { it !in capturedSet }
-
         val sortedArrivals = arrivals.sorted()
-        val pairing = pairInTimeOrder(sortedArrivals, capturedRows + uncapturedRows)
+        val outcomes = judgeEach(sortedArrivals, captured, notYetCaptured, now)
 
         val matched = ArrayList<Match>()
         val waiting = ArrayList<Long>()
         val pending = ArrayList<Long>()
         val deleted = ArrayList<Long>()
         for ((i, arrival) in sortedArrivals.withIndex()) {
-            val row = pairing[i]
-            when {
-                row != null && row in capturedSet -> matched.add(Match(arrival, row))
-                row != null -> waiting.add(arrival)
-                // A negative age (an arrival "in the future" after the clock
-                // moved back) stays pending until the clock catches up.
-                now - arrival > GRACE_MS -> deleted.add(arrival)
-                else -> pending.add(arrival)
+            val outcome = outcomes[i]
+            when (outcome.kind) {
+                // A matched outcome always carries its row.
+                Kind.MATCHED -> outcome.row?.let { matched.add(Match(arrival, it)) }
+                Kind.WAITING -> waiting.add(arrival)
+                Kind.PENDING -> pending.add(arrival)
+                Kind.DELETED -> deleted.add(arrival)
             }
         }
         return Result(matched, waiting, pending, deleted)
+    }
+
+    /**
+     * The same judgement as [match], one [Outcome] per arrival, lined up with
+     * [sortedArrivals], which must already be in time order. For callers
+     * that must know which arrival got which outcome, even when arrivals
+     * share a millisecond. Never throws.
+     */
+    fun judgeEach(
+        sortedArrivals: List<Long>,
+        captured: List<InboxDate>,
+        notYetCaptured: List<InboxDate>,
+        now: Long,
+    ): List<Outcome> {
+        val capturedRows = captured.distinct()
+        val capturedSet = capturedRows.toSet()
+        val uncapturedRows = notYetCaptured.distinct().filter { it !in capturedSet }
+
+        val pairing = pairInTimeOrder(sortedArrivals, capturedRows + uncapturedRows)
+        return sortedArrivals.mapIndexed { i, arrival ->
+            val row = pairing[i]
+            when {
+                row != null && row in capturedSet -> Outcome(Kind.MATCHED, row)
+                row != null -> Outcome(Kind.WAITING, row)
+                // A negative age (an arrival "in the future" after the clock
+                // moved back) stays pending until the clock catches up.
+                now - arrival > GRACE_MS -> Outcome(Kind.DELETED, null)
+                else -> Outcome(Kind.PENDING, null)
+            }
+        }
     }
 
     /**
