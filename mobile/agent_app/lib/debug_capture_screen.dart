@@ -1,6 +1,8 @@
-// Debug screen for Task 4: asks for SMS access and shows the capture status
-// that the capture job saves. The status holds counts, times and the last
-// reference only; never message content. Not the real consent screen.
+// Debug screen for Tasks 4 and 4.5: asks for SMS access and shows the capture
+// status that the capture job saves, and the deleted-message check. The status
+// holds counts, times and the last reference only; never message content.
+// Refreshes when MainActivity says a background job changed (no timer). Not
+// the real consent screen.
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -25,29 +27,60 @@ class _DebugCaptureScreenState extends State<DebugCaptureScreen> {
   bool _loading = true;
   bool _failed = false;
 
+  /// A refresh is running; [_refreshAgain] asks for one more after it.
+  bool _refreshing = false;
+  bool _refreshAgain = false;
+
   @override
   void initState() {
     super.initState();
+    statusChannel.setMethodCallHandler(_onNativeCall);
     _refresh();
   }
 
+  @override
+  void dispose() {
+    statusChannel.setMethodCallHandler(null);
+    super.dispose();
+  }
+
+  /// MainActivity calls `statusChanged` when a background job changes state.
+  Future<Object?> _onNativeCall(MethodCall call) async {
+    if (call.method == 'statusChanged') _refresh();
+    return null;
+  }
+
+  /// Reads the status. Calls during a refresh lead to one more refresh after
+  /// it, so refreshes never overlap and never pile up.
   Future<void> _refresh() async {
-    Map<Object?, Object?>? status;
-    try {
-      status = await statusChannel.invokeMapMethod<Object?, Object?>(
-        'getStatus',
-      );
-    } on PlatformException {
-      status = null;
-    } on MissingPluginException {
-      status = null;
+    if (_refreshing) {
+      _refreshAgain = true;
+      return;
     }
-    if (!mounted) return;
-    setState(() {
-      _status = status;
-      _failed = status == null;
-      _loading = false;
-    });
+    _refreshing = true;
+    try {
+      do {
+        _refreshAgain = false;
+        Map<Object?, Object?>? status;
+        try {
+          status = await statusChannel.invokeMapMethod<Object?, Object?>(
+            'getStatus',
+          );
+        } on PlatformException {
+          status = null;
+        } on MissingPluginException {
+          status = null;
+        }
+        if (!mounted) return;
+        setState(() {
+          _status = status;
+          _failed = status == null;
+          _loading = false;
+        });
+      } while (_refreshAgain);
+    } finally {
+      _refreshing = false;
+    }
   }
 
   void _onRefresh() {
@@ -111,6 +144,10 @@ class _DebugCaptureScreenState extends State<DebugCaptureScreen> {
             ..sort((a, b) => '${a.key}'.compareTo('${b.key}')))
         : const <MapEntry<Object?, Object?>>[];
     final lastError = status['last_error'];
+    final deleted = status['deleted_before_read'];
+    final deletedCount = deleted is int ? deleted : 0;
+    final overflow = status['arrivals_overflow'];
+    final warning = Theme.of(context).colorScheme.error;
 
     return [
       // The opening sentence describes the real app; in a debug build with
@@ -153,6 +190,15 @@ class _DebugCaptureScreenState extends State<DebugCaptureScreen> {
       _heading(context, 'Last capture'),
       _row('Reference', _text(status['last_reference'])),
       _row('Time', _time(status['last_capture_at'])),
+      _heading(context, 'Deleted-message check'),
+      _row(
+        'Deleted before reading',
+        _deletedText(deleted, status['last_deleted_arrival_at']),
+        color: deletedCount > 0 ? warning : null,
+      ),
+      _row('Waiting to confirm', _number(status['pending_arrivals'])),
+      if (overflow is int && overflow > 0)
+        _row('Arrivals dropped (list full)', _number(overflow)),
     ];
   }
 
@@ -161,15 +207,27 @@ class _DebugCaptureScreenState extends State<DebugCaptureScreen> {
         child: Text(text, style: Theme.of(context).textTheme.titleMedium),
       );
 
-  Widget _row(String label, String value) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 2),
-        child: Row(
-          children: [
-            Expanded(child: Text(label)),
-            Text(value),
-          ],
-        ),
-      );
+  /// A label and its value; [color], when given, colours both.
+  Widget _row(String label, String value, {Color? color}) {
+    final style = color == null ? null : TextStyle(color: color);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Expanded(child: Text(label, style: style)),
+          Text(value, style: style),
+        ],
+      ),
+    );
+  }
+}
+
+/// `2 (last at 2026-12-24 14:05:09)`, or the bare count when it is 0 or the
+/// time is missing.
+String _deletedText(Object? count, Object? lastAt) {
+  if (count is! int) return '–';
+  if (count > 0 && lastAt is int) return '$count (last at ${_time(lastAt)})';
+  return '$count';
 }
 
 String _yesNo(Object? value) => value == true ? 'yes' : 'no';

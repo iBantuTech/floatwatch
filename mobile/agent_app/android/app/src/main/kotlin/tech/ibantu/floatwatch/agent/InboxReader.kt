@@ -152,6 +152,32 @@ class InboxReader(context: Context) {
     }
 
     /**
+     * The id and time of every accepted message whose inbox time is at or
+     * after [fromMillis], for the deleted-message check. Reads only `_id` and
+     * `date`, never the address or the body. No limit: the window starts
+     * shortly before the oldest arrival still waiting to be judged, and a row
+     * is two numbers. Throws [InboxUnavailable] when the inbox cannot be read,
+     * never an empty list in its place.
+     */
+    fun datesSince(fromMillis: Long): List<ArrivalMatcher.InboxDate> {
+        val senders = querySenders()
+        val cursor = resolver.query(
+            Telephony.Sms.Inbox.CONTENT_URI,
+            arrayOf(Telephony.Sms._ID, Telephony.Sms.DATE),
+            "${senderClause(senders)} AND ${Telephony.Sms.DATE} >= ?",
+            (senders + fromMillis.toString()).toTypedArray(),
+            null,
+        ) ?: throw InboxUnavailable()
+        val dates = ArrayList<ArrivalMatcher.InboxDate>()
+        cursor.use {
+            while (it.moveToNext()) {
+                dates.add(ArrivalMatcher.InboxDate(inboxId = it.getLong(0), dateMillis = it.getLong(1)))
+            }
+        }
+        return dates
+    }
+
+    /**
      * How many inbox messages are stored with exactly the EcoCash address
      * (test sender excluded). Reads only `_id`. For the debug screen: 0 while
      * EcoCash messages are visible on the phone means EcoCash's stored address

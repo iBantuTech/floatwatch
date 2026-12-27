@@ -41,6 +41,14 @@ import kotlinx.coroutines.withTimeout
  * messages are read next time. A save that does not reach the disk is
  * recorded as `store_failed`.
  *
+ * Each saved batch also records the inbox ids and times of its rows, in the
+ * same write, as proof for the deleted-message check that they were read.
+ * At the end of every run that is not stopped, and that has SMS permission,
+ * it also runs that check ([ArrivalCheckWorker.check]), which never changes
+ * this run's result or status. While a run is in progress, no check judges
+ * ([CaptureStore.captureStarted]): the run may hold a message it has read
+ * but not yet saved.
+ *
  * Logs hold counts, inbox ids, times and error codes only: never message
  * text, senders, references or exception messages.
  */
@@ -72,6 +80,7 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
         // Messages this run has received and saved so far, all batches included.
         var received = 0L
         try {
+            store.captureStarted()
             var position = store.position()
             if (position == null) {
                 // First run: start after the largest id and latest time
@@ -122,6 +131,7 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
                 val runSoFar = received + rows.size
                 if (!store.recordSuccess(
                         trigger, summary, System.currentTimeMillis(), runSoFar, reached,
+                        savedRows = rows.map { ArrivalMatcher.InboxDate(it.inboxId, it.dateMillis) },
                     )
                 ) {
                     // Not saved: stop rather than read the same rows again.
@@ -166,6 +176,8 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
                 "run done: trigger=$trigger batches=$batches received=$received " +
                     "ms=${System.currentTimeMillis() - started}",
             )
+            store.captureEnded()
+            checkArrivals(trigger)
             return Result.success()
         } catch (e: SecurityException) {
             return fail(store, trigger, CaptureStore.ERROR_NO_PERMISSION, received)
@@ -182,6 +194,7 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
             // exception is never logged: its text could quote a message.
             return fail(store, trigger, CaptureStore.ERROR_DART_FAILED, received)
         } finally {
+            store.captureEnded()
             withContext(NonCancellable + mainThread) {
                 engine?.destroy()
                 engine = null
@@ -196,11 +209,31 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
      * or app start reads the same messages again. If even this status cannot
      * be saved, storage is broken and a retry would not help.
      * [runReceived] is what this run had already saved before failing.
+     * The deleted-message check still runs, unless SMS permission is missing,
+     * since the inbox may be readable even when Dart or the store failed.
      */
     private fun fail(store: CaptureStore, trigger: String, code: String, runReceived: Long): Result {
+        store.captureEnded()
         store.recordFailure(trigger, code, System.currentTimeMillis(), runReceived)
         Log.w(TAG, "run failed: trigger=$trigger error=$code")
+        if (code != CaptureStore.ERROR_NO_PERMISSION) checkArrivals(trigger)
         return Result.success()
+    }
+
+    /**
+     * Runs the deleted-message check. When it leaves something to judge, or
+     * fails, it makes sure a delayed check will look again: the receiver may
+     * have been stopped before queuing one, and this run is not repeated.
+     */
+    private fun checkArrivals(trigger: String) {
+        if (ArrivalCheckWorker.check(applicationContext, trigger)) {
+            try {
+                ArrivalCheckWorker.ensureScheduled(applicationContext)
+            } catch (e: Exception) {
+                // Never logged as text; the next SMS or app start checks again.
+                Log.w(TAG, "arrival check not queued: trigger=$trigger")
+            }
+        }
     }
 
     private class InboxReadFailed : Exception()
@@ -295,7 +328,7 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
 
     companion object {
         private const val TAG = "FloatWatchCapture"
-        private const val WORK_NAME = "ecocash-capture"
+        const val WORK_NAME = "ecocash-capture"
         private const val KEY_TRIGGER = "trigger"
 
         const val CHANNEL = "floatwatch/capture"

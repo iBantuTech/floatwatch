@@ -77,4 +77,6 @@ flutter {
 
 dependencies {
     implementation("androidx.work:work-runtime:2.12.0")
+    // Tests only (never in the app): the ArrivalMatcher unit tests.
+    testImplementation("junit:junit:4.13.2")
 }

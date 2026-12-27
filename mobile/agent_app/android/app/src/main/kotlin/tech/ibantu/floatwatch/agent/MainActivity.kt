@@ -2,6 +2,8 @@ package tech.ibantu.floatwatch.agent
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Bundle
+import androidx.work.WorkManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -10,15 +12,50 @@ import io.flutter.plugin.common.MethodChannel
  * The app's screen. Also answers the debug screen on `floatwatch/status`:
  * the capture status, the SMS permission request, and the catch-up run when
  * the app opens. Active only while the app is open.
+ *
+ * While the screen is visible it also tells Dart `statusChanged` whenever
+ * the capture job or the deleted-message check changes state, so the debug
+ * screen refreshes without a timer.
  */
 class MainActivity : FlutterActivity() {
 
     /** The debug screen's permission request, answered when Android replies. */
     private var pendingPermission: MethodChannel.Result? = null
 
+    /** The status channel, while the Flutter engine is attached. */
+    private var statusChannel: MethodChannel? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        watchJobs()
+    }
+
+    /**
+     * Watches both background jobs. Tied to this screen's lifecycle: Android
+     * delivers changes only while it is visible, delivers the latest state
+     * again when it comes back to the front, and stops watching when it is
+     * destroyed. Nothing runs for this while the app is not on screen.
+     */
+    private fun watchJobs() {
+        val workManager = WorkManager.getInstance(applicationContext)
+        for (name in listOf(CaptureWorker.WORK_NAME, ArrivalCheckWorker.WORK_NAME)) {
+            workManager.getWorkInfosForUniqueWorkLiveData(name).observe(this) {
+                statusChannel?.invokeMethod(METHOD_STATUS_CHANGED, null)
+            }
+        }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        statusChannel?.setMethodCallHandler(null)
+        statusChannel = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, STATUS_CHANNEL)
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, STATUS_CHANNEL)
+        statusChannel = channel
+        channel
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getStatus" -> result.success(status())
@@ -85,6 +122,8 @@ class MainActivity : FlutterActivity() {
 
     private companion object {
         const val STATUS_CHANNEL = "floatwatch/status"
+        /** Sent to Dart when a background job changes state; carries nothing. */
+        const val METHOD_STATUS_CHANGED = "statusChanged"
         const val REQUEST_SMS = 4101
         val SMS_PERMISSIONS = arrayOf(
             Manifest.permission.RECEIVE_SMS,
