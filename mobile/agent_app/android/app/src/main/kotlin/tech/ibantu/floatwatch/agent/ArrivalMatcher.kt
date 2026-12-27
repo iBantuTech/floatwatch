@@ -12,15 +12,18 @@ package tech.ibantu.floatwatch.agent
  * message.
  *
  * Each arrival ends in exactly one of four lists:
- * - matched: a message capture has read and saved ("captured") is within
- *   [WINDOW_MS] of it. Each captured message closes at most one arrival.
- * - waiting: no captured message, but a message still in the inbox that
- *   capture has not reached yet is within [WINDOW_MS]. Capture will read it,
- *   so the arrival waits, however old it is.
- * - pending: neither, and at most [GRACE_MS] old (the Messages app may still
- *   be saving it).
- * - deleted: neither, and older than that: the message was deleted before
- *   FloatWatch could read it.
+ * - matched: it was paired with a message capture has read and saved
+ *   ("captured"), within [WINDOW_MS] of it. Each captured message closes at
+ *   most one arrival.
+ * - waiting: it was paired with a message still in the inbox that capture
+ *   has not reached yet, within [WINDOW_MS]. Capture will read it, so the
+ *   arrival waits, however old it is.
+ * - pending: no message to pair with, and at most [GRACE_MS] old (the
+ *   Messages app may still be saving it).
+ * - deleted: no message to pair with, and older than that: the message was
+ *   deleted before FloatWatch could read it.
+ *
+ * Each message is paired with at most one arrival, of either kind.
  */
 object ArrivalMatcher {
 
@@ -53,10 +56,13 @@ object ArrivalMatcher {
      *
      * Matching goes in time order: the oldest arrival takes the earliest free
      * message within [WINDOW_MS] of it, then the next arrival, and so on.
-     * With the same window for every arrival, this pairs as many as any
-     * pairing can. Captured messages are tried first; only the arrivals left
-     * then try the messages not yet captured. Input order and repeated
-     * messages do not matter. Never throws.
+     * Captured messages and messages not yet captured are tried together,
+     * earliest first: the message an arrival takes decides whether it is
+     * matched (captured) or waiting (not yet captured). With the same window
+     * for every arrival, this accounts for as many arrivals as any pairing
+     * can, so an arrival is never flagged when a different pairing would
+     * have kept it. Input order and repeated messages do not matter; a
+     * message given in both lists counts as captured. Never throws.
      */
     fun match(
         arrivals: List<Long>,
@@ -69,22 +75,17 @@ object ArrivalMatcher {
         val uncapturedRows = notYetCaptured.distinct().filter { it !in capturedSet }
 
         val sortedArrivals = arrivals.sorted()
-        val closing = pairInTimeOrder(sortedArrivals, capturedRows)
+        val pairing = pairInTimeOrder(sortedArrivals, capturedRows + uncapturedRows)
 
         val matched = ArrayList<Match>()
-        val left = ArrayList<Long>()
-        for ((i, arrival) in sortedArrivals.withIndex()) {
-            val row = closing[i]
-            if (row != null) matched.add(Match(arrival, row)) else left.add(arrival)
-        }
-
-        val holding = pairInTimeOrder(left, uncapturedRows)
         val waiting = ArrayList<Long>()
         val pending = ArrayList<Long>()
         val deleted = ArrayList<Long>()
-        for ((i, arrival) in left.withIndex()) {
+        for ((i, arrival) in sortedArrivals.withIndex()) {
+            val row = pairing[i]
             when {
-                holding[i] != null -> waiting.add(arrival)
+                row != null && row in capturedSet -> matched.add(Match(arrival, row))
+                row != null -> waiting.add(arrival)
                 // A negative age (an arrival "in the future" after the clock
                 // moved back) stays pending until the clock catches up.
                 now - arrival > GRACE_MS -> deleted.add(arrival)

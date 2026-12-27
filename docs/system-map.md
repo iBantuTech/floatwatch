@@ -198,8 +198,8 @@ again next time.
 | `ArrivalMatcher.kt` | The deleted-message check's decision: read, waiting, pending or deleted for each arrival. Pure Kotlin, numbers only |
 | `ArrivalCheckWorker.kt` | Runs the check, after each capture run and 150 s after the latest arrival; retries while anything is left or a check failed |
 | `ArrivalLedger.kt` | The check's bookkeeping: arrival ids, the snapshot a check starts from, applying the verdicts and pruning the proof. Pure Kotlin, numbers only |
-| `ArrivalMatcherTest.kt` | 21 unit tests for the matcher (`.\gradlew.bat testDebugUnitTest` in `agent_app\android`) |
-| `ArrivalLedgerTest.kt` | 15 unit tests for the bookkeeping, including the clock moving back, the clock moving forward and a long pause before judging |
+| `ArrivalMatcherTest.kt` | 22 unit tests for the matcher (`.\gradlew.bat testDebugUnitTest` in `agent_app\android`) |
+| `ArrivalLedgerTest.kt` | 16 unit tests for the bookkeeping, including the clock moving back, the clock moving forward, a long pause before judging and a capture run in progress |
 | `SenderRules.kt` | The accepted senders |
 | `MainActivity.kt` | The SMS permission request, the debug screen's status, and `statusChanged` when a background job changes |
 
@@ -268,18 +268,23 @@ read it, and shows it on the debug screen with its arrival time.
      saves the verdicts. An arrival recorded during the read, a clock that
      jumps either way, or a long pause before judging can therefore never
      make an arrival look older than the inbox list it is judged against.
-     Such arrivals wait for the next check.
+     Such arrivals wait for the next check. If a capture run is in
+     progress, it judges nothing and tries again later; the capture run
+     makes its own check once its batches are saved.
 
-   Oldest arrival first, each is judged:
-   - **read**: a captured row is within 60 seconds of it. That row is used
-     up, so it can never close another arrival;
-   - **waiting**: no captured row, but a row still in the inbox that capture
-     has not reached yet is within 60 seconds. Capture will read it, so the
-     arrival waits, however old it is;
+   Oldest arrival first, each takes the earliest free message within 60
+   seconds, captured or not yet captured, so as many arrivals as possible
+   are accounted for. Each is judged:
+   - **read**: it took a captured row. That row is used up, so it can never
+     close another arrival;
+   - **waiting**: it took a row still in the inbox that capture has not
+     reached yet. Capture will read it, so the arrival waits, however old
+     it is;
    - **deleted before reading**: neither, and older than 2 minutes (the
      Messages app may still be saving a younger one).
-4. **Follow-up.** While anything is waiting, too young to judge or left
-   for the next check, or a check failed, the delayed
+4. **Follow-up.** While anything is waiting, too young to judge, left
+   for the next check or held back by a capture run in progress, or a
+   check failed, the delayed
    check tries again, first after 150 seconds and then with longer gaps (at
    most 5 hours). A new SMS starts it afresh, and a capture run whose own
    check left something queues one if none is queued. The delayed check only
@@ -312,9 +317,17 @@ it. Its numbers are already captured.
 - If capture keeps failing, an arrival stays "Waiting to confirm": shown, not
   hidden. The delayed check keeps retrying, at most 5 hours apart.
 - Captured rows have no count limit: they are kept while within 60 seconds
-  of an arrival still to judge, or less than 2 minutes old. The list is
-  bounded by the arrival list (at most 500, oldest dropped first, which lets
-  old rows go too).
+  of an arrival still to judge, or less than 2 minutes old, so how many
+  depends on how fast messages arrive.
+- Captured rows can stay after no arrival needs them, until the next
+  capture with messages or the next check that has arrivals to judge. They
+  are ids and times only, in app-private storage.
+- If the phone's clock jumps forward more than 2 minutes in the
+  milliseconds between capture saving a message and the receiver recording
+  its arrival, the proof can be dropped and the arrival flagged by mistake.
+- After the phone's clock is moved back, an arrival recorded after a
+  check's snapshot can be older than one being judged, and a captured row
+  may then go to the wrong one: the count stays right, "last at" may not.
 - Arrivals saved by the build before arrival ids have no id. They are read
   with id 0 and judged by the first check; a one-time change of the stored
   format.

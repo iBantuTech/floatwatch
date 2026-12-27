@@ -47,7 +47,8 @@ object ArrivalLedger {
     /**
      * After [judge]: the arrivals still waiting, the proof left, the verdicts
      * for the arrivals judged, and how many arrivals were left for the next
-     * check because they were recorded after the snapshot.
+     * check: recorded after the snapshot, or every arrival while a capture
+     * run was in progress.
      */
     data class Judged(
         val arrivals: List<Arrival>,
@@ -87,8 +88,12 @@ object ArrivalLedger {
      * been reached by capture and keep an arrival waiting.
      *
      * Closed and deleted arrivals are removed, one entry per verdict (id and
-     * time together); waiting, pending and later arrivals stay. Proof that closed an arrival is used up, and the
-     * rest is pruned ([prune]).
+     * time together); waiting, pending and later arrivals stay. Proof that
+     * closed an arrival is used up, and the rest is pruned ([prune]).
+     *
+     * While [captureRunning], nothing is judged or pruned: a capture run part
+     * way through may hold a message it has read but not yet saved, which the
+     * inbox may no longer show. Every arrival is left for the next check.
      */
     fun judge(
         arrivals: List<Arrival>,
@@ -96,7 +101,16 @@ object ArrivalLedger {
         mark: Mark?,
         inbox: List<ArrivalMatcher.InboxDate>,
         snapshot: Snapshot,
+        captureRunning: Boolean = false,
     ): Judged {
+        if (captureRunning) {
+            return Judged(
+                arrivals = arrivals,
+                captured = captured,
+                result = ArrivalMatcher.Result(emptyList(), emptyList(), emptyList(), emptyList()),
+                deferred = arrivals.size,
+            )
+        }
         val (judgeable, later) = arrivals.partition { it.id <= snapshot.lastId }
         val notYetCaptured = if (mark == null) {
             inbox

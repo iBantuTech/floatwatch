@@ -34,7 +34,8 @@ class ArrivalLedgerTest {
         captured: List<ArrivalMatcher.InboxDate> = emptyList(),
         inbox: List<ArrivalMatcher.InboxDate> = emptyList(),
         mark: ArrivalLedger.Mark? = ArrivalLedger.Mark(inboxId = 1_000, dateMillis = T + 60 * MINUTE),
-    ) = ArrivalLedger.judge(arrivals, captured, mark, inbox, snapshot)
+        captureRunning: Boolean = false,
+    ) = ArrivalLedger.judge(arrivals, captured, mark, inbox, snapshot, captureRunning)
 
     @Test
     fun `1 recording gives increasing ids and keeps only the time`() {
@@ -234,5 +235,24 @@ class ArrivalLedgerTest {
         assertEquals(T + 2 * MINUTE, snapshot.nowMillis)
         assertEquals(T, snapshot.oldestMillis)
         assertEquals(null, empty.oldestMillis)
+    }
+
+    @Test
+    fun `16 while a capture run is in progress nothing is judged, counted or dropped`() {
+        // Capture may hold a message it has read but not yet saved; the inbox
+        // read may no longer show it. Every arrival waits for the next check.
+        val arrivals = listOf(a(1, T), a(2, T + SECOND))
+        val snapshot = ArrivalLedger.snapshot(arrivals, nextId = 3, nowMillis = T + 10 * MINUTE)
+        val captured = listOf(row(1, T + 2 * SECOND), row(2, T - 30 * MINUTE))
+
+        val judged = judge(arrivals, snapshot, captured = captured, captureRunning = true)
+
+        assertTrue(judged.result.matched.isEmpty())
+        assertTrue(judged.result.waiting.isEmpty())
+        assertTrue(judged.result.pending.isEmpty())
+        assertTrue(judged.result.deleted.isEmpty())
+        assertEquals(2, judged.deferred)
+        assertEquals(arrivals, judged.arrivals)
+        assertEquals(captured, judged.captured)
     }
 }

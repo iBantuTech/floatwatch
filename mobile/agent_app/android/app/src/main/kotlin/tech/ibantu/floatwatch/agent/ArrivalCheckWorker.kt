@@ -26,7 +26,8 @@ import java.util.concurrent.TimeUnit
  *
  * An arrival is closed only by a row capture has saved (the proof is stored
  * with each batch), never by the inbox alone. A row still in the inbox that
- * capture has not reached keeps its arrival waiting.
+ * capture has not reached keeps its arrival waiting. While a capture run is
+ * in progress, the check judges nothing and tries again later.
  *
  * Reads only inbox ids and times, never the body. Logs counts and error
  * codes only.
@@ -82,10 +83,11 @@ class ArrivalCheckWorker(context: Context, params: WorkerParameters) :
          *
          * Returns true when another look is needed: the inbox read or the
          * save failed, or an arrival is still waiting for capture, too young
-         * to judge, or recorded after the snapshot. Returns false when
-         * everything is settled, or SMS permission is missing (the next app
-         * start handles that). Never throws; on any failure the arrivals stay
-         * pending.
+         * to judge, recorded after the snapshot, or held back because a
+         * capture run was in progress (it makes its own check once it has
+         * saved). Returns false when everything is settled, or SMS permission
+         * is missing (the next app start handles that). Never throws; on any
+         * failure the arrivals stay pending.
          */
         fun check(context: Context, trigger: String): Boolean {
             val app = context.applicationContext

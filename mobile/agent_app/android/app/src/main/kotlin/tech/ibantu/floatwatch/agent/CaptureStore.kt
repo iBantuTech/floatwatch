@@ -168,6 +168,10 @@ class CaptureStore(context: Context) {
      * counts, and every verdict applies to exactly the arrival it was made
      * for. Returns the outcome, or null when the save did not reach the disk
      * (nothing is changed then).
+     *
+     * While a capture run is in progress ([captureStarted]), nothing is
+     * judged or saved: every arrival is left for the next check, which the
+     * capture run itself makes once it has saved its batches.
      */
     fun judgeArrivals(
         inbox: List<ArrivalMatcher.InboxDate>,
@@ -180,7 +184,9 @@ class CaptureStore(context: Context) {
             position?.let { ArrivalLedger.Mark(inboxId = it.inboxId, dateMillis = it.dateMillis) },
             inbox,
             snapshot,
+            captureRunning,
         )
+        if (captureRunning) return@synchronized judged // nothing changed, nothing to save
         val deleted = judged.result.deleted
         val edit = prefs.edit()
             .putString(K_PENDING_ARRIVALS, arrivalsJson(judged.arrivals))
@@ -196,6 +202,16 @@ class CaptureStore(context: Context) {
         }
         if (edit.commit()) judged else null
     }
+
+    /**
+     * A capture run has started: until [captureEnded], no check judges, since
+     * the run may hold a message it has read but not yet saved. Kept in
+     * memory only, so a restarted process starts with no run in progress.
+     */
+    fun captureStarted() = synchronized(ARRIVALS_LOCK) { captureRunning = true }
+
+    /** The capture run has saved what it will save. Safe to call more than once. */
+    fun captureEnded() = synchronized(ARRIVALS_LOCK) { captureRunning = false }
 
     /** The next arrival id to hand out; ids start at 1 (old entries have 0). */
     private fun nextArrivalId(): Long = prefs.getLong(K_ARRIVAL_SEQ, 1L).coerceAtLeast(1L)
@@ -298,6 +314,9 @@ class CaptureStore(context: Context) {
          * during a check from being lost.
          */
         private val ARRIVALS_LOCK = Any()
+
+        /** Whether a capture run is in progress. Read and changed only under [ARRIVALS_LOCK]. */
+        private var captureRunning = false
 
         private val REFERENCE = Regex("""^[A-Z]{2}\d{6}\.\d{4}\.T\d{7}$""")
         private val TYPE_NAME = Regex("""^[a-z_]{1,40}$""")

@@ -320,4 +320,26 @@ class ArrivalMatcherTest {
         assertTrue(result.waiting.isEmpty())
         assertEquals(1, result.deleted.size)
     }
+
+    @Test
+    fun `22 a captured row near two arrivals goes where it leaves no arrival flagged`() {
+        // The Messages app saved the first message after the second, so the
+        // first (id 2) is still unread while the second (id 1) is captured.
+        // The captured row is near both arrivals, the unread one only near
+        // the older. Giving the captured row to the older arrival would leave
+        // the younger with nothing and flag it; both messages are accounted
+        // for, so nothing may be flagged.
+        val arrivals = listOf(T, T + 50 * SECOND)
+        val result = match(
+            arrivals,
+            listOf(row(1, T + 40 * SECOND)),
+            now = T + 5 * MINUTE,
+            notYetCaptured = listOf(row(2, T - 30 * SECOND)),
+        )
+
+        assertEquals(listOf(T), result.waiting)
+        assertEquals(mapOf(T + 50 * SECOND to 1L), pairs(result))
+        assertTrue(result.deleted.isEmpty())
+        assertAllAccountedFor(arrivals, result)
+    }
 }
