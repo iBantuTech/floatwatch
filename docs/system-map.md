@@ -336,6 +336,10 @@ it. Its numbers are already captured.
 - If the phone's clock jumps forward more than 2 minutes in the
   milliseconds between capture saving a message and the receiver recording
   its arrival, the proof can be dropped and the arrival flagged by mistake.
+- After the phone's clock is moved back, a message captured before the
+  receiver has recorded its arrival can close an older arrival instead;
+  once its arrival is recorded, it can then be counted as deleted although
+  it was read.
 - Arrivals saved by the build before arrival ids have no id. They are read
   with id 0 and judged by the first check; a one-time change of the stored
   format.
