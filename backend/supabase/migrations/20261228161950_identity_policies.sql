@@ -23,7 +23,10 @@ create policy owners_select_own on public.owners
 
 -- The is_anonymous claim must be exactly false. A token without the claim
 -- gives null, "null is false" is false, and the row is refused. A user who has
--- ever been a phone, active or ended, is refused too.
+-- a device row, active or ended, is refused too. One gap is accepted: if the
+-- same account claims a code at the same instant, neither side sees the
+-- other's unsaved row, and both succeed. It still sees only its own data (see
+-- the known limits in docs/system-map.md, section 7).
 create policy owners_insert_own on public.owners
   for insert to authenticated
   with check (
