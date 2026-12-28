@@ -4,7 +4,7 @@ A plain-English map of the system: what each part is, where it lives and how
 data moves through it. Keep it current: update it in any task that changes
 the structure.
 
-Last updated: Task 4.5 (deleted-message check), December 2026.
+Last updated: Task 5 (identity and access), December 2026.
 
 ---
 
@@ -39,12 +39,15 @@ C:\dev\fw
 │       │           └── ecocash/     the EcoCash provider
 │       └── test/
 │           ├── capture/             batch processing tests
-│           ├── fixtures/            EcoCash test samples (see section 7)
+│           ├── fixtures/            EcoCash test samples (see section 8)
 │           ├── masking/             masking tests
 │           ├── parsing/             parser tests
 │           ├── support/             test helpers (fixture loader, safe labels)
 │           └── *_test.dart          checks on the fixtures, and the version test
-├── backend/supabase/                Supabase project: config.jsonc; migrations and tests come in Task 5
+├── backend/supabase/                Supabase project (see section 7)
+│   ├── config.jsonc                 settings of the local stack
+│   ├── migrations/                  dated SQL files that build the database, run in order
+│   └── tests/                       pgTAP tests, run inside Postgres
 ├── docs/                            plain-English docs, including this map
 └── notes/                           owner's notes (git-ignored)
 ```
@@ -58,7 +61,7 @@ C:\dev\fw
 | `agent_app` | Flutter + Kotlin app, id `tech.ibantu.floatwatch.agent`, Android only | wakes on an EcoCash SMS and on app start, reads new EcoCash messages from the phone's inbox, parses them and keeps counts only, shown on a debug screen (Task 4); flags an EcoCash message deleted before it was read (Task 4.5) | stores the parsed numbers and skeletons, queues them for upload, real consent screen and pairing |
 | `owner_app` | Flutter app, id `tech.ibantu.floatwatch.owner`, Android and iOS | starter app showing the core version | each line's float, calculated cash, alerts, red flags, reconciliation, reports |
 | `floatwatch_core` | Shared package for both apps: parser, models, masking | inbox batch processing (Task 4); masking function (Task 3); EcoCash parser and its result model (Task 2); test fixtures and their checks (Task 1) | — |
-| `backend/supabase` | Supabase: Postgres, auth, row-level security, Edge Functions, scheduled jobs | local stack runs (CLI 3.6.0, ports 544xx) | tables and row-level security (Task 5); push alerts through Firebase Cloud Messaging (Phase 3) |
+| `backend/supabase` | Supabase: Postgres, auth, row-level security, Edge Functions, scheduled jobs | local stack only (CLI 3.6.0, ports 544xx): owners, lines, phones and pairing codes, with row-level security (Task 5) | transactions and unknown messages (Task 6); push alerts through Firebase Cloud Messaging (Phase 3) |
 
 `floatwatch_core` is a Flutter package for now (tests run with
 `flutter test`). Parser and masking code in its `lib/` must have no Flutter
@@ -357,8 +360,168 @@ it. Its numbers are already captured.
 
 ---
 
-## 7. Test data (fixtures) and tests
+## 7. Database: identity and access
 
+Decides who is who, and who can see what. It runs on the local Supabase stack
+only; no app uses it yet.
+
+### Who is who
+
+| Who | How the database knows | What they can see |
+| --- | --- | --- |
+| Owner | signed in, not anonymous, with a row in `owners` | their own row, their lines (archived too) and those lines' phones |
+| Phone | signed in anonymously, with a row in `devices` made by claiming a code | its own device rows and, while active, five columns of its line |
+| Anyone else | signed out, anonymous and never paired, or signed in without an owner row | nothing |
+
+A phone is bound to one line, and through the line to one owner. Its proof is
+its own sign-in.
+
+### The parts
+
+All under `backend/supabase/`:
+
+| File | What it holds |
+| --- | --- |
+| `migrations/20261228154833_identity_tables.sql` | The four tables, their checks and indexes, and two helpers in the schema `internal`, which the apps cannot reach |
+| `migrations/20261228161950_identity_policies.sql` | The row-level security policies, and what signed-in users may read and write |
+| `migrations/20261228201734_pairing_functions.sql` | The five functions the apps call |
+| `tests/01_two_owner_isolation_test.sql` | Neither owner can see or change anything of the other's (52 checks) |
+| `tests/02_owners_and_lines_test.sql` | What an owner can do with their own row and lines (68) |
+| `tests/03_pairing_test.sql` | Codes, claiming, replacing, unpairing, archiving (62) |
+| `tests/04_phones_and_outsiders_test.sql` | What phones and outsiders see, and every right read from the database's own catalog (57) |
+
+| Table | One row is | Who writes it |
+| --- | --- | --- |
+| `owners` | an owner | the owner; only the display name can change |
+| `lines` | an EcoCash line | the owner, while it is not archived |
+| `devices` | one pairing of a phone with a line: `active`, `replaced` or `unpaired` | the functions only |
+| `pairing_codes` | a one-time code, stored as its SHA-256 hash | the functions only |
+
+| Function | Who calls it | What it does |
+| --- | --- | --- |
+| `create_pairing_code` | owner | returns a new code once and cancels older unused ones for that line |
+| `claim_pairing_code` | phone | pairs the phone with the code's line |
+| `unpair_device` | owner | ends a phone's access; safe to repeat |
+| `archive_line` | owner | archives a line, unpairs its phone and cancels its open code; safe to repeat |
+| `get_device_line` | phone | returns `id`, `provider`, `open_time`, `close_time` and `open_days` of its line |
+
+A phone uses `get_device_line` because policies choose rows, not columns, and
+owners and phones share one database role.
+
+### How pairing works
+
+1. **Code.** The owner's app asks for a code: 32 hex characters (128 random
+   bits), valid for 10 minutes. The database keeps only its hash.
+2. **Claim.** The phone signs in anonymously and sends the code. A wrong, used,
+   expired or cancelled code, or one for an archived line, always gives the
+   same error, `pairing_code_invalid`.
+3. **Replace.** If the line already has an active phone, that phone becomes
+   `replaced` at the exact time the new one is paired.
+4. **End.** A replaced, unpaired or archived phone loses its line at once. It
+   still reads its own device row, so the app can learn that it has ended. It
+   can pair again, which adds a new row and keeps the old one.
+
+### Rules the database holds
+
+- Every table has row-level security on. The `anon` role has no rights, and no
+  API role can delete or truncate.
+- One live line per provider and code, one active phone per line, one active
+  line per phone, and one open code per line. Each is a unique index, so it
+  holds even if a function has a bug.
+- Nobody can change a line's `id` or `owner_id`. Archiving happens only through
+  `archive_line`, and nothing undoes it.
+- "Not yours" and "does not exist" give the same error.
+- Opening hours are Zimbabwe local time. Closing earlier than opening means
+  after midnight. Opening and closing cannot be the same time; all day is
+  00:00 to 23:59.
+
+### When two things happen at once
+
+Every function that changes something locks the line first. Only then does it
+judge the request and read the real clock. Calls for one line therefore take
+turns.
+
+| At the same time | Result | Checked on |
+| --- | --- | --- |
+| Two phones claim one code | the second gets `pairing_code_invalid` | real stack |
+| Claim and archive | claim first: the archive unpairs the new phone. Archive first: the claim fails | real stack |
+| One phone claims codes for two lines | the second gets `already_paired`; its code stays unused and that line keeps its phone | real stack |
+| One phone sends the same claim twice | the second gets `already_paired` | auditor |
+| Claim and a newer code | claim first: the phone is paired and the new code is valid. New code first: the old code fails | auditor |
+| Claim and unpair of the current phone | the new phone ends up active either way | auditor |
+| Create a code and archive | no usable code remains either way | auditor |
+| Owner edits a line while it is archived | archive first: the edit waits, then changes nothing. Edit first: the edit is kept, then the line is archived | auditor |
+| Two codes created for one line | one stays open | auditor |
+| A code expires while its claim waits | the claim fails | auditor |
+| Two owners register one line code | the second is refused | auditor |
+
+"Real stack" means two connections on the local Supabase stack (Postgres 17).
+"Auditor" means two connections on the auditor's Postgres 16 with a stand-in
+for `auth.users`, running the same SQL. An owner editing a line while a phone
+reads it was not checked with two connections: Postgres always shows a reader
+the old row or the new one, never a mix.
+
+pgTAP uses one connection, so it proves the rules and indexes but not the
+waiting. The script for the real-stack races is not in the repository, so
+nothing repeats these checks automatically. Repeat them after any change to
+the functions.
+
+**Known limits:**
+
+- An owner can register someone else's line code first and block them. Support
+  has to resolve it.
+- A refused line code reveals that the code is already registered.
+- `09990` and `009990` count as different codes, so a dropped or extra leading
+  zero registers a different line.
+- An archived line is read-only and cannot be brought back. A correction goes
+  through support. Its code can be used for a new line.
+- A sign-in account with an owner or device row cannot be deleted. The account
+  deletion that the app stores require is a later task.
+- If a claim succeeds but the reply is lost, a retry gives `already_paired`.
+  The app then reads its own active device row.
+- An expired code still counts as open until a newer code or archiving cancels
+  it. It can never be claimed.
+- If one account, at the same instant, claims a code with an old anonymous
+  token and adds an owner row with a new one, it can become both. It still sees
+  only its own data.
+- A phone account later turned into a normal account stays paired with its
+  line until it is replaced, unpaired or archived. It cannot become an owner.
+- Changes an owner makes to their row or lines are not logged yet. The audit
+  log is Phase 3.
+- Used, cancelled and expired codes are never removed. They are small rows
+  with no plain code in them.
+- Becoming an owner needs a token whose `is_anonymous` claim is exactly false.
+  If a future Supabase token change drops the claim, owner sign-up stops at
+  once and nothing is exposed. The fix is then a new migration, decided at that
+  time.
+- **Before hosting:** anonymous sign-in needs abuse protection, such as a
+  captcha, and it must be switched on in the hosted project too. Anonymous
+  accounts that never pair will pile up and need a clean-up. Anyone can sign up
+  and become an owner, and the local stack does not ask them to confirm their
+  email address, so who may sign up has to be decided. Nothing limits how many
+  lines or codes one owner can make.
+
+**For Task 6** (decided, nothing built yet):
+
+- Late uploads from a replaced, unpaired or archived phone:
+  - the time used is the transaction's reference time, to the minute;
+  - accepted if that time is before the start of the minute after `ended_at`,
+    so the same minute as `ended_at` is accepted;
+  - accepted for at most 7 days after `ended_at`;
+  - known limit: reference times come from the phone, so the database cannot
+    prove them and a tampered phone could backdate. The 7-day window and the
+    balance-chain check limit the damage.
+- `service_role` (the server key) has no rights on these four tables, on
+  purpose. A task that needs them grants them in its own migration.
+- The rights checks in test file 04 also cover new tables and functions. A new
+  table needs row-level security on and its default rights revoked, or file 04
+  fails.
+
+---
+
+## 8. Test data (fixtures) and tests
+
+The parser, masking and capture tests. The database tests are in section 7.
 All under `mobile/packages/core/test/`:
 
 | Path | What it holds |
@@ -384,14 +547,14 @@ Public fixtures use only the reserved fake ranges: customer numbers
 
 ---
 
-## 8. How data flows
+## 9. How data flows
 
 1. EcoCash sends an SMS to the line's company phone. *(EcoCash)*
 2. Android wakes the Agent app, which reads only messages from `+263164USD` from the inbox (see section 6). *(built in Task 4)*
 3. The parser in `floatwatch_core` turns the text into numbers, then the text, customer names and customer numbers are thrown away. *(parser built in Task 2; connected to the Agent app in Task 4, which keeps counts only)*
    For a message the parser does not recognise, the app also keeps a masked skeleton. *(function built in Task 3; not connected yet)*
-4. The parsed numbers wait in a queue on the phone, then upload to Supabase; each transaction reference is stored only once. *(Task 5)*
-5. Supabase keeps each owner's lines separate (row-level security) and works out float and calculated cash. *(Task 5 and later)*
+4. The parsed numbers wait in a queue on the phone, then upload to Supabase; each transaction reference is stored only once per line. *(the tables: Task 6; the queue and upload: later)*
+5. Supabase keeps each owner's lines separate (row-level security, see section 7) *(built in Task 5)* and works out float and calculated cash. *(Task 6 and later)*
 6. The Owner app shows float, calculated cash, alerts and reconciliation against the worker's blind closing count. *(later)*
 
 Float is read from the balance in each SMS. Cash is calculated, never typed
@@ -399,7 +562,7 @@ by the worker.
 
 ---
 
-## 9. Status today
+## 10. Status today
 
 **Built:**
 
@@ -408,14 +571,16 @@ by the worker.
 - Task 2: the EcoCash parser, tested against every fixture;
 - Task 3: masked skeletons, and the narrower rule for an unknown message's balance;
 - Task 4: SMS wake-up and inbox capture in the Agent app, passing all nine device tests on the Samsung (Android 10). The app uses the parser; the masking is not connected yet;
-- Task 4.5: the deleted-message check and the debug screen's self-refresh, passing the device tests on the Samsung (Android 10).
+- Task 4.5: the deleted-message check and the debug screen's self-refresh, passing the device tests on the Samsung (Android 10);
+- Task 5: identity and access in the local database: owners, lines, phones and pairing codes, with row-level security and 239 pgTAP checks.
 
-**Not built yet:** storing transactions and skeletons on the phone, upload,
-tables, alerts and reports, and testing on Android 13+ (Task 4b).
+**Not built yet:** pairing and sign-in in the apps, storing transactions and
+skeletons on the phone and in the database, upload, alerts and reports, a
+hosted database, and testing on Android 13+ (Task 4b).
 
 ---
 
-## 10. Rules that hold everywhere
+## 11. Rules that hold everywhere
 
 - **Money is whole cents** (an integer). USD 1,040.00 is `104000`.
 - **No real data** in the repository. Real samples stay in git-ignored
