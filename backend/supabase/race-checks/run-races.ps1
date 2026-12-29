@@ -43,8 +43,28 @@ function Add-Line([string]$Text) {
 
 # ---------------------------------------------------------------------------
 # Running programs. SQL goes in through standard input, because Windows
-# PowerShell can strip the quotes from an argument.
+# PowerShell can strip the quotes from an argument. Every wait has a limit, so
+# the run always ends.
 # ---------------------------------------------------------------------------
+
+# Set when a program could not be stopped. The last reset is then not started,
+# because the two could clash.
+$leftRunning = $false
+
+# Stops a program and everything it started, such as the reset behind cmd.exe.
+function Stop-Program($Process) {
+  $hasEnded = $false
+  try {
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName        = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+    $info.Arguments       = "/PID $($Process.Id) /T /F"
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow  = $true
+    $killer   = [Diagnostics.Process]::Start($info)
+    $hasEnded = $killer.WaitForExit(15000) -and $killer.ExitCode -eq 0 -and $Process.WaitForExit(10000)
+  } catch { }
+  if (-not $hasEnded) { $script:leftRunning = $true }
+}
 
 function Start-Program([string]$File, [string]$Arguments, [string]$Text) {
   $info = New-Object Diagnostics.ProcessStartInfo
@@ -61,11 +81,19 @@ function Start-Program([string]$File, [string]$Arguments, [string]$Text) {
     Process = $process
     Out     = $process.StandardOutput.ReadToEndAsync()
     Err     = $process.StandardError.ReadToEndAsync()
+    Problem = $null
   }
   try {
     if ($Text) {
       $bytes = [Text.Encoding]::ASCII.GetBytes($Text.Replace("`r", ''))
-      $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+      $sending = $process.StandardInput.BaseStream.WriteAsync($bytes, 0, $bytes.Length)
+      if ([Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]@($sending), 30000) -lt 0) {
+        # The input is left as it is: closing it could block too.
+        $started.Problem = 'did not take its input within 30 seconds'
+        Stop-Program $process
+        return $started
+      }
+      if ($sending.IsFaulted) { return $started }
       $process.StandardInput.BaseStream.Flush()
     }
     $process.StandardInput.Close()
@@ -76,10 +104,19 @@ function Start-Program([string]$File, [string]$Arguments, [string]$Text) {
 }
 
 function Wait-Program($Started, [int]$Seconds) {
-  if (-not $Started.Process.WaitForExit($Seconds * 1000)) {
-    try { $Started.Process.Kill() } catch { }
-    return @{ Code = -1; Out = ''; Err = "no end after $Seconds seconds" }
+  $problem = $Started.Problem
+  if (-not $problem -and -not $Started.Process.WaitForExit($Seconds * 1000)) {
+    $problem = "no end after $Seconds seconds"
+    Stop-Program $Started.Process
   }
+  # A program can end while something it started still holds its output open.
+  # That can no longer be found through the program, so it cannot be stopped.
+  if (-not $problem -and
+      -not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($Started.Out, $Started.Err), 30000)) {
+    $problem = 'ended, but something it started still runs'
+    $script:leftRunning = $true
+  }
+  if ($problem) { return @{ Code = -1; Out = ''; Err = $problem } }
   return @{ Code = $Started.Process.ExitCode; Out = $Started.Out.Result; Err = $Started.Err.Result }
 }
 
@@ -604,9 +641,10 @@ function Invoke-Case($Case, [int]$Number) {
 # ---------------------------------------------------------------------------
 
 [void](New-Item -ItemType Directory -Force $notes)
-$okCount   = 0
-$mustReset = $false
-$exitCode  = 1
+$okCount    = 0
+$mustReset  = $false
+$hasStopped = $false  # once true, the verdict can never be PASS
+$exitCode   = 1
 
 # With UTF-8 here, .NET can put an invisible mark in front of the SQL.
 $oldEncoding = $null
@@ -644,15 +682,19 @@ try {
     Add-Line $line
   }
 } catch {
+  $hasStopped = $true  # first, because Add-Line can fail again
   Add-Line "FAIL | the run stopped: $($_.Exception.Message)"
 } finally {
   $isClean = $false
-  if ($mustReset) {
+  if ($mustReset -and $leftRunning) {
+    Add-Line 'FAIL | a program could not be stopped, so the last reset was not started. Wait for it to end, then run npx supabase db reset yourself.'
+  } elseif ($mustReset) {
     try {
       Reset-Database
       $isClean = $true
       Add-Line 'Local database reset again.'
     } catch {
+      $hasStopped = $true
       Add-Line "FAIL | the last reset: $($_.Exception.Message). Run npx supabase db reset yourself."
     }
   }
@@ -660,7 +702,7 @@ try {
 
   # Against a fixed count, so a case that never ran cannot go unnoticed.
   $verdict = 'FAIL'
-  if ($okCount -eq $expectedCases -and $isClean) { $verdict = 'PASS'; $exitCode = 0 }
+  if ($okCount -eq $expectedCases -and $isClean -and -not $hasStopped) { $verdict = 'PASS'; $exitCode = 0 }
   Add-Line "Result: $verdict, $okCount of $expectedCases OK, finished $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
   Add-Line '--- end of run ---'
   try { $lines | Set-Clipboard } catch { }
