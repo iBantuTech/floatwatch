@@ -37,8 +37,8 @@ function Save-Result {
 # Saved after every line, so an old result can never pass for a new one.
 function Add-Line([string]$Text) {
   $lines.Add($Text)
-  Write-Host $Text
   Save-Result
+  Write-Host $Text
 }
 
 # ---------------------------------------------------------------------------
@@ -152,6 +152,7 @@ function Reset-Database {
   if ($reset.Code -ne 0) { throw "db reset failed (exit code $($reset.Code)): $(Get-Reason $reset)" }
   foreach ($attempt in 1..30) {
     if ((Invoke-Sql 'select 1;').Code -eq 0) { return }
+    if ($leftRunning) { throw 'a program could not be stopped' }
     Start-Sleep -Seconds 2
   }
   throw 'the database did not answer after the reset'
@@ -702,7 +703,7 @@ try {
 
   # Against a fixed count, so a case that never ran cannot go unnoticed.
   $verdict = 'FAIL'
-  if ($okCount -eq $expectedCases -and $isClean -and -not $hasStopped) { $verdict = 'PASS'; $exitCode = 0 }
+  if ($okCount -eq $expectedCases -and $isClean -and -not $hasStopped -and -not $leftRunning) { $verdict = 'PASS'; $exitCode = 0 }
   Add-Line "Result: $verdict, $okCount of $expectedCases OK, finished $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
   Add-Line '--- end of run ---'
   try { $lines | Set-Clipboard } catch { }
