@@ -16,7 +16,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
 
-select plan(52);
+select plan(81);
 
 -- ---------------------------------------------------------------------------
 -- Invented data: two owners, each with one line, one phone and one open code
@@ -317,6 +317,190 @@ select is(
   pg_temp.all_rows(),
   (select content from rows_before),
   'after B''s attempts, every row is unchanged');
+
+-- ---------------------------------------------------------------------------
+-- The ledger tables (Task 6). Each owner also gets an archived line, whose
+-- rows they must keep seeing. Every line has one transaction, one unknown
+-- message and one conflict, added directly as postgres. Ids ending in a and a2
+-- are A's, those ending in b and b2 are B's; a2 and b2 are the archived lines.
+-- ---------------------------------------------------------------------------
+
+insert into auth.users (id, aud, role, email, is_anonymous) values
+  ('00000000-0000-4000-8000-0000000000a2', 'authenticated', 'authenticated', null, true),
+  ('00000000-0000-4000-8000-0000000000b2', 'authenticated', 'authenticated', null, true);
+
+insert into public.lines (id, owner_id, provider, line_code, archived_at) values
+  ('10000000-0000-4000-8000-0000000000a2', '00000000-0000-4000-8000-00000000000a', 'ecocash', '099911', now()),
+  ('10000000-0000-4000-8000-0000000000b2', '00000000-0000-4000-8000-00000000000b', 'ecocash', '099912', now());
+
+insert into public.devices (id, line_id, auth_user_id, status, paired_at, ended_at) values
+  ('20000000-0000-4000-8000-0000000000a2', '10000000-0000-4000-8000-0000000000a2', '00000000-0000-4000-8000-0000000000a2', 'unpaired', now() - interval '1 day', now()),
+  ('20000000-0000-4000-8000-0000000000b2', '10000000-0000-4000-8000-0000000000b2', '00000000-0000-4000-8000-0000000000b2', 'unpaired', now() - interval '1 day', now());
+
+insert into public.transactions
+  (id, line_id, device_id, provider, line_code, reference, type, currency, amount_cents,
+   balance_cents, commission_cents, counterparty, reference_time, sms_time, received_at, uploaded_at)
+select ('40000000-0000-4000-8000-' || r.id)::uuid, ('10000000-0000-4000-8000-' || r.id)::uuid,
+       ('20000000-0000-4000-8000-' || r.id)::uuid, 'ecocash', r.line_code, r.reference,
+       'cash_in_present', 'USD', 3000, 82700, 12, 'customer', '2026-11-18T16:49:00Z', now(), now(), now()
+from (values
+  ('00000000000a', '099901', 'CI261118.1849.T1000001'),
+  ('0000000000a2', '099911', 'CI261118.1849.T1000002'),
+  ('00000000000b', '099902', 'CI261118.1849.T1000003'),
+  ('0000000000b2', '099912', 'CI261118.1849.T1000004')
+) as r (id, line_code, reference);
+
+insert into public.unknown_messages
+  (id, line_id, device_id, client_item_id, skeleton, sms_time, received_at, uploaded_at)
+select ('50000000-0000-4000-8000-' || r.id)::uuid, ('10000000-0000-4000-8000-' || r.id)::uuid,
+       ('20000000-0000-4000-8000-' || r.id)::uuid, gen_random_uuid(), 'W USD 99.99', now(), now(), now()
+from (values ('00000000000a'), ('0000000000a2'), ('00000000000b'), ('0000000000b2')) as r (id);
+
+-- The conflict on each archived line points at the other owner's transaction,
+-- which is why no owner may read existing_transaction_id.
+insert into public.ledger_conflicts
+  (id, line_id, device_id, reference, existing_transaction_id, differing_fields, detected_at)
+select ('60000000-0000-4000-8000-' || r.id)::uuid, ('10000000-0000-4000-8000-' || r.id)::uuid,
+       ('20000000-0000-4000-8000-' || r.id)::uuid, 'CI261118.1849.T1000009',
+       ('40000000-0000-4000-8000-' || r.existing)::uuid, r.fields::text[], now()
+from (values
+  ('00000000000a', '00000000000a', '{amount_cents}'),
+  ('0000000000a2', '00000000000b', '{line_id}'),
+  ('00000000000b', '00000000000b', '{amount_cents}'),
+  ('0000000000b2', '00000000000a', '{line_id}')
+) as r (id, existing, fields);
+
+-- Every row of the four ledger tables as one value. Called as postgres only.
+create function pg_temp.all_ledger_rows() returns jsonb
+language sql as $$
+  select jsonb_build_object(
+    'transactions',     (select jsonb_agg(to_jsonb(t) order by t.id) from public.transactions t),
+    'unknown_messages', (select jsonb_agg(to_jsonb(u) order by u.id) from public.unknown_messages u),
+    'ledger_conflicts', (select jsonb_agg(to_jsonb(c) order by c.id) from public.ledger_conflicts c),
+    'support_alerts',   (select jsonb_agg(to_jsonb(s) order by s.id) from public.support_alerts s)
+  );
+$$;
+
+create temp table ledger_before as select pg_temp.all_ledger_rows() as content;
+
+-- Owner A. Each read must give exactly A's two rows: both are there, and none
+-- of B's.
+set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-00000000000a","role":"authenticated","is_anonymous":false}';
+set local role authenticated;
+
+select results_eq(
+  'select id from public.transactions order by id',
+  array['40000000-0000-4000-8000-00000000000a'::uuid, '40000000-0000-4000-8000-0000000000a2'::uuid],
+  'A reads the transactions of their live and archived lines, and no others');
+select results_eq(
+  'select id from public.unknown_messages order by id',
+  array['50000000-0000-4000-8000-00000000000a'::uuid, '50000000-0000-4000-8000-0000000000a2'::uuid],
+  'A reads the unknown messages of their live and archived lines, and no others');
+select results_eq(
+  'select id from public.ledger_conflicts order by id',
+  array['60000000-0000-4000-8000-00000000000a'::uuid, '60000000-0000-4000-8000-0000000000a2'::uuid],
+  'A reads the conflicts of their live and archived lines, and no others');
+select throws_ok(
+  'select existing_transaction_id from public.ledger_conflicts',
+  '42501', null,
+  'A cannot read which transaction a conflict points at');
+select throws_ok(
+  'select * from public.ledger_conflicts',
+  '42501', null,
+  'A must name the columns of a conflict: select * is refused');
+select throws_ok(
+  'select id from public.support_alerts',
+  '42501', null,
+  'A cannot read support alerts');
+select throws_ok(
+  $$insert into public.transactions (line_id) values ('10000000-0000-4000-8000-00000000000a')$$,
+  '42501', null,
+  'A cannot add a transaction, not even to their own line');
+select throws_ok(
+  $$insert into public.unknown_messages (line_id) values ('10000000-0000-4000-8000-00000000000a')$$,
+  '42501', null,
+  'A cannot add an unknown message');
+select throws_ok(
+  $$insert into public.ledger_conflicts (line_id) values ('10000000-0000-4000-8000-00000000000a')$$,
+  '42501', null,
+  'A cannot add a conflict');
+
+-- Owner B, the same the other way
+reset role;
+set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-00000000000b","role":"authenticated","is_anonymous":false}';
+set local role authenticated;
+
+select results_eq(
+  'select id from public.transactions order by id',
+  array['40000000-0000-4000-8000-00000000000b'::uuid, '40000000-0000-4000-8000-0000000000b2'::uuid],
+  'B reads the transactions of their live and archived lines, and no others');
+select results_eq(
+  'select id from public.unknown_messages order by id',
+  array['50000000-0000-4000-8000-00000000000b'::uuid, '50000000-0000-4000-8000-0000000000b2'::uuid],
+  'B reads the unknown messages of their live and archived lines, and no others');
+select results_eq(
+  'select id from public.ledger_conflicts order by id',
+  array['60000000-0000-4000-8000-00000000000b'::uuid, '60000000-0000-4000-8000-0000000000b2'::uuid],
+  'B reads the conflicts of their live and archived lines, and no others');
+select throws_ok(
+  'select existing_transaction_id from public.ledger_conflicts',
+  '42501', null,
+  'B cannot read which transaction a conflict points at');
+select throws_ok(
+  'select * from public.ledger_conflicts',
+  '42501', null,
+  'B must name the columns of a conflict: select * is refused');
+select throws_ok(
+  'select id from public.support_alerts',
+  '42501', null,
+  'B cannot read support alerts');
+select throws_ok(
+  $$insert into public.transactions (line_id) values ('10000000-0000-4000-8000-00000000000b')$$,
+  '42501', null,
+  'B cannot add a transaction, not even to their own line');
+select throws_ok(
+  $$insert into public.unknown_messages (line_id) values ('10000000-0000-4000-8000-00000000000b')$$,
+  '42501', null,
+  'B cannot add an unknown message');
+select throws_ok(
+  $$insert into public.ledger_conflicts (line_id) values ('10000000-0000-4000-8000-00000000000b')$$,
+  '42501', null,
+  'B cannot add a conflict');
+
+-- A's phone: it reads nothing, not even what it sent, and cannot upload as
+-- B's phone.
+reset role;
+set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-0000000000a1","role":"authenticated","is_anonymous":true}';
+set local role authenticated;
+
+select is_empty('select id from public.transactions', 'A''s phone reads no transaction');
+select is_empty('select id from public.unknown_messages', 'A''s phone reads no unknown message');
+select is_empty('select id from public.ledger_conflicts', 'A''s phone reads no conflict');
+select throws_ok('select id from public.support_alerts', '42501', null, 'A''s phone cannot read support alerts');
+select throws_ok(
+  $$select public.upload_batch('20000000-0000-4000-8000-00000000000b', '[]')$$,
+  'P0001', 'not_allowed',
+  'A''s phone cannot upload with the device id of B''s phone');
+
+-- B's phone, the same the other way
+reset role;
+set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-0000000000b1","role":"authenticated","is_anonymous":true}';
+set local role authenticated;
+
+select is_empty('select id from public.transactions', 'B''s phone reads no transaction');
+select is_empty('select id from public.unknown_messages', 'B''s phone reads no unknown message');
+select is_empty('select id from public.ledger_conflicts', 'B''s phone reads no conflict');
+select throws_ok('select id from public.support_alerts', '42501', null, 'B''s phone cannot read support alerts');
+select throws_ok(
+  $$select public.upload_batch('20000000-0000-4000-8000-00000000000a', '[]')$$,
+  'P0001', 'not_allowed',
+  'B''s phone cannot upload with the device id of A''s phone');
+
+reset role;
+select is(
+  pg_temp.all_ledger_rows(),
+  (select content from ledger_before),
+  'after everyone''s attempts, every ledger row is unchanged');
 
 select * from finish();
 

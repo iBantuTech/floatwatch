@@ -4,7 +4,7 @@ A plain-English map of the system: what each part is, where it lives and how
 data moves through it. Keep it current: update it in any task that changes
 the structure.
 
-Last updated: Task 5 (identity and access), December 2026.
+Last updated: Task 6 (transaction ledger), December 2026.
 
 ---
 
@@ -39,14 +39,15 @@ C:\dev\fw
 │       │           └── ecocash/     the EcoCash provider
 │       └── test/
 │           ├── capture/             batch processing tests
-│           ├── fixtures/            EcoCash test samples (see section 8)
+│           ├── fixtures/            EcoCash test samples (see section 9)
 │           ├── masking/             masking tests
 │           ├── parsing/             parser tests
 │           ├── support/             test helpers (fixture loader, safe labels)
 │           └── *_test.dart          checks on the fixtures, and the version test
-├── backend/supabase/                Supabase project (see section 7)
+├── backend/supabase/                Supabase project (see sections 7 and 8)
 │   ├── config.jsonc                 settings of the local stack
 │   ├── migrations/                  dated SQL files that build the database, run in order
+│   ├── race-checks/                 a script that makes two connections compete (see section 8)
 │   └── tests/                       pgTAP tests, run inside Postgres
 ├── docs/                            plain-English docs, including this map
 └── notes/                           owner's notes (git-ignored)
@@ -61,7 +62,7 @@ C:\dev\fw
 | `agent_app` | Flutter + Kotlin app, id `tech.ibantu.floatwatch.agent`, Android only | wakes on an EcoCash SMS and on app start, reads new EcoCash messages from the phone's inbox, parses them and keeps counts only, shown on a debug screen (Task 4); flags an EcoCash message deleted before it was read (Task 4.5) | stores the parsed numbers and skeletons, queues them for upload, real consent screen and pairing |
 | `owner_app` | Flutter app, id `tech.ibantu.floatwatch.owner`, Android and iOS | starter app showing the core version | each line's float, calculated cash, alerts, red flags, reconciliation, reports |
 | `floatwatch_core` | Shared package for both apps: parser, models, masking | inbox batch processing (Task 4); masking function (Task 3); EcoCash parser and its result model (Task 2); test fixtures and their checks (Task 1) | — |
-| `backend/supabase` | Supabase: Postgres, auth, row-level security, Edge Functions, scheduled jobs | local stack only (CLI 3.6.0, ports 544xx): owners, lines, phones and pairing codes, with row-level security (Task 5) | transactions and unknown messages (Task 6); push alerts through Firebase Cloud Messaging (Phase 3) |
+| `backend/supabase` | Supabase: Postgres, auth, row-level security, Edge Functions, scheduled jobs | local stack only (CLI 3.6.0, ports 544xx): owners, lines, phones and pairing codes, with row-level security (Task 5); the transaction ledger and the upload function (Task 6) | float and calculated cash (Phase 3); push alerts through Firebase Cloud Messaging (Phase 3) |
 
 `floatwatch_core` is a Flutter package for now (tests run with
 `flutter test`). Parser and masking code in its `lib/` must have no Flutter
@@ -369,7 +370,7 @@ only; no app uses it yet.
 
 | Who | How the database knows | What they can see |
 | --- | --- | --- |
-| Owner | signed in, not anonymous, with a row in `owners` | their own row, their lines (archived too) and those lines' phones |
+| Owner | signed in, not anonymous, with a row in `owners` | their own row, their lines (archived too), those lines' phones and those lines' ledger rows (section 8) |
 | Phone | signed in anonymously, with a row in `devices` made by claiming a code | its own device rows and, while active, five columns of its line |
 | Anyone else | signed out, anonymous and never paired, or signed in without an owner row | nothing |
 
@@ -385,7 +386,7 @@ All under `backend/supabase/`:
 | `migrations/20261228154833_identity_tables.sql` | The four tables, their checks and indexes, and two helpers in the schema `internal`, which the apps cannot reach |
 | `migrations/20261228161950_identity_policies.sql` | The row-level security policies, and what signed-in users may read and write |
 | `migrations/20261228201734_pairing_functions.sql` | The five functions the apps call |
-| `tests/01_two_owner_isolation_test.sql` | Neither owner can see or change anything of the other's (52 checks) |
+| `tests/01_two_owner_isolation_test.sql` | Neither owner can see or change anything of the other's (81 checks: 52 for this section, 29 for the ledger) |
 | `tests/02_owners_and_lines_test.sql` | What an owner can do with their own row and lines (68) |
 | `tests/03_pairing_test.sql` | Codes, claiming, replacing, unpairing, archiving (62) |
 | `tests/04_phones_and_outsiders_test.sql` | What phones and outsiders see, and every right read from the database's own catalog (57) |
@@ -462,9 +463,9 @@ reads it was not checked with two connections: Postgres always shows a reader
 the old row or the new one, never a mix.
 
 pgTAP uses one connection, so it proves the rules and indexes but not the
-waiting. The script for the real-stack races is not in the repository, so
-nothing repeats these checks automatically. Repeat them after any change to
-the functions.
+waiting. The real-stack races above are part of the race script in section 8.
+Nothing repeats the "auditor" races automatically. Run the script, and repeat
+those races, after any change to the functions.
 
 **Known limits:**
 
@@ -501,27 +502,267 @@ the functions.
   email address, so who may sign up has to be decided. Nothing limits how many
   lines or codes one owner can make.
 
-**For Task 6** (decided, nothing built yet):
+**For later tasks:**
 
-- Late uploads from a replaced, unpaired or archived phone:
-  - the time used is the transaction's reference time, to the minute;
-  - accepted if that time is before the start of the minute after `ended_at`,
-    so the same minute as `ended_at` is accepted;
-  - accepted for at most 7 days after `ended_at`;
-  - known limit: reference times come from the phone, so the database cannot
-    prove them and a tampered phone could backdate. The 7-day window and the
-    balance-chain check limit the damage.
-- `service_role` (the server key) has no rights on these four tables, on
-  purpose. A task that needs them grants them in its own migration.
+- `service_role` (the server key) has no rights on any table, the ledger
+  included, on purpose. A task that needs them grants them in its own migration.
 - The rights checks in test file 04 also cover new tables and functions. A new
   table needs row-level security on and its default rights revoked, or file 04
   fails.
 
 ---
 
-## 8. Test data (fixtures) and tests
+## 8. Database: transaction ledger
 
-The parser, masking and capture tests. The database tests are in section 7.
+Keeps every transaction a phone sends, exactly as it was sent, and never lets
+it be changed. It runs on the local Supabase stack only; no app uses it yet.
+Float and calculated cash are worked out later, in other tables (Phase 3).
+
+### The parts
+
+All under `backend/supabase/`:
+
+| File | What it holds |
+| --- | --- |
+| `migrations/20261229002232_ledger_tables.sql` | The four tables with their checks, the hash chain, the append-only triggers and the alert trigger |
+| `migrations/20261229003758_ledger_policies.sql` | What owners may read |
+| `migrations/20261229005912_upload_batch.sql` | `upload_batch` and its helpers |
+| `tests/01_two_owner_isolation_test.sql` | Its last 29 checks: neither owner can reach the other's ledger rows |
+| `tests/05_ledger_tables_test.sql` | The tables' own checks, the hash chain and append-only (115 checks) |
+| `tests/06_upload_rules_test.sql` | Who may upload, the time rules, duplicates, conflicts and bad items (123) |
+| `tests/07_unknown_messages_test.sql` | The skeleton guard, the fingerprint and the alert (71) |
+| `race-checks/run-races.ps1` | 20 races with two real connections (see below) |
+
+| Table | One row is | Who can read it |
+| --- | --- | --- |
+| `transactions` | one EcoCash transaction | the line's owner |
+| `unknown_messages` | the masked skeleton of a message the parser did not know | the line's owner |
+| `ledger_conflicts` | a known reference sent again with other figures, or already held by another line; names of fields only, never values | the line's owner, except `existing_transaction_id` |
+| `support_alerts` | one unknown format seen on two or more lines | nobody yet |
+
+- **Writing:** only `upload_batch` adds rows. A phone cannot read any of the
+  four tables; the function's answer tells it what happened.
+- **Append-only:** triggers refuse every update, delete and truncate on the
+  first three tables, for the database's own administrator too, unless they
+  first switch the triggers off. For transactions, the hash chain is there to
+  show that; the other two tables have no chain. A retention rule will one day
+  replace the triggers, in its own migration.
+- **No private data:** no table has a column for SMS text, a customer name or a
+  customer number. Agent codes are kept for agent transfers only.
+
+### How an upload works
+
+A phone calls `upload_batch(p_device_id, p_items)` with at most 200 items. Each
+item is a transaction or an unknown message. The function works in this order:
+
+1. **Caller.** The device row must belong to the signed-in phone. "No such
+   device" and "not yours" are one error.
+2. **List.** It must be a list, and not too long.
+3. **Locks.** First the line; then the device row is read again; then the line's
+   code; then the fingerprints of the batch's unknown messages, in sorted order.
+   Every batch takes its locks in this one order, so two batches can wait for
+   each other but never block each other for good.
+4. **Clock.** It is read after the waiting. A phone that ended more than 7 days
+   ago is refused.
+5. **Items.** Each one is handled on its own, so a bad item never stops the
+   others. The format is judged first, then the times.
+
+The line and its code come from the database, never from the phone. The
+reference time is worked out from the reference, so a phone cannot send a
+different one. An item must have every key and no others; optional values are
+sent as null.
+
+**Answers,** one per item, in the same order. `index` starts at 0:
+
+| Result | Meaning |
+| --- | --- |
+| `stored` | a new row |
+| `duplicate` | already stored: the same figures, or for an unknown message the same `client_item_id`; nothing changes |
+| `conflict` | the reference is known, but the figures differ or another line holds it. The stored row stays as it was, and one row goes into `ledger_conflicts` |
+| `rejected` | not stored, with a `reason`: `bad_format`, `before_pairing`, `after_end` or `future_time` |
+
+**Errors** fail the whole batch, and nothing is stored:
+
+| Error | Meaning |
+| --- | --- |
+| `not_allowed` | not this phone's device row |
+| `bad_request` | the items are not a list |
+| `batch_too_large` | more than 200 items |
+| `upload_window_closed` | the phone ended more than 7 days ago |
+| `upload_failed` | anything unexpected. The database log gets only Postgres's error code |
+
+### Time rules
+
+They use the time inside the reference, read as Zimbabwe time, or the SMS time
+for an unknown message.
+
+- **Before pairing:** nothing from before the minute the phone was paired.
+- **After the end:** a replaced, unpaired or archived phone may still send what
+  happened up to the end of the minute it ended in, for 7 days.
+- **Future:** no time more than 5 minutes ahead of the database's clock.
+
+### One reference, one row
+
+- A reference is unique on a line, and also among all rows stored under the same
+  line code, whichever line they are on. An archived line and a new line with
+  its code can never both hold it. Unique indexes decide this.
+- When another line holds the reference, the answer is always `conflict`, with
+  `line_id` as the only field named. The figures are never compared, so a new
+  owner of a code learns nothing about the old owner's.
+- An agent transfer between two lines has one reference on both phones. The line
+  codes differ, so both are stored.
+
+### The hash chain
+
+Each row holds a hash of its own content and of the row before it on the same
+line, so a changed, added or removed row can be detected. Rows are numbered by
+`seq`: 1, 2, 3 and so on per line, in upload order, not in EcoCash order.
+
+The hash is SHA-256 of this text, version 1, written as one line:
+
+```
+v1|id|line_id|device_id|seq|provider|line_code|reference|type|currency
+|amount_cents|net_sent_cents|balance_cents|commission_cents|counterparty
+|counterparty_agent_code|reference_time|sms_time|received_at|uploaded_at
+|prev_hash
+```
+
+An empty value is an empty field. Times are UTC with microseconds, such as
+`2026-11-18T16:49:00.000000Z`. A line's first `prev_hash` is 64 zeros. A trigger
+fills in `seq` and both hashes.
+
+`internal.verify_ledger_chain(line_id)` returns the first `seq` that is wrong,
+or null when the chain is whole. The apps cannot call it.
+
+### Unknown messages and the alert
+
+- **Guard.** A skeleton may hold only what masking can produce: at most 500
+  characters and an optional `[cut]`, ASCII letters, common punctuation, and 9
+  as the only digit. A real number can therefore never be stored, even if
+  masking breaks.
+- **Fingerprint.** The database works it out: every run of digits becomes one
+  `9`, every run of `W` words becomes one `W`, and the result is hashed. Two
+  messages with the same wording then match, whatever the amounts and names.
+- **Alert.** When one fingerprint appears on two or more lines within 24 hours,
+  one row goes into `support_alerts`, and no second one for the next 24 hours.
+  The hours are counted by upload time. Nothing sends the alert anywhere yet.
+
+### When two things happen at once
+
+| At the same time | Result |
+| --- | --- |
+| One phone sends the same reference twice | `stored`, then `duplicate` |
+| The same, but the first upload is undone | the second is `stored` |
+| One phone sends two different batches | both stored, no gap in `seq` |
+| An archived line and the new line with its code send one reference (both orders) | the first is `stored`, the second gets `conflict` |
+| Upload and archive | upload first: stored, then archived. Archive first: the rules for an ended phone apply |
+| Upload and a new phone claiming the line | the same |
+| The owner unpairs the phone, then it uploads | the rules for an ended phone apply |
+| The owner corrects the line code, then an upload | every row gets the new code |
+| Replaced and new phone send one reference, in the minute of the swap | `stored`, then `duplicate` |
+| Two lines send one new format | both stored, exactly one alert |
+| The 7-day window ends while a batch waits | `upload_window_closed` |
+| Two lines with one code send 50 references in opposite order, 40 times | no deadlock, each reference stored once |
+| Two lines send 50 new formats in opposite order, 40 times | no deadlock, one alert per format |
+
+**Where checked:** every row above, and the four real-stack races of section 7,
+on the real stack (Postgres 17): 20 of 20 OK on 29 December 2026. In each held
+race, Postgres itself confirmed that the second connection was waiting for the
+first. The auditor ran the same script on their own Postgres, also 20 of 20, and
+then took safeguards out one at a time: without the line, code or fingerprint
+locks in `upload_batch`, or with the clock read too early, the matching cases
+failed. The alert trigger's own lock is a second safeguard: without it all 20
+still pass, because `upload_batch` already holds that lock.
+
+**To run it** (after any change to the functions, the triggers or the locks):
+
+```
+powershell -ExecutionPolicy Bypass -File C:\dev\fw\backend\supabase\race-checks\run-races.ps1
+```
+
+**It wipes the local database,** before and after, because ledger rows cannot be
+deleted. It works only on the local container `supabase_db_floatwatch`, and saves
+its result to `notes\last-race.txt`.
+
+### What reaches the logs
+
+Checked on 29 December 2026 through the real local API, with one upload that
+worked and one made to fail with the item's figures in its error text. The phone
+was told `upload_failed` and nothing more. The amount, the balance, the skeleton
+and the references were found 0 times in the logs of all 12 containers of the
+stack. The script for this check is not in the repository.
+
+This holds for the current settings only. Two Postgres settings would write
+whole batches to the log, so they must stay off, on a hosted project too:
+
+- `log_min_duration_statement` (logs slow queries);
+- `log_parameter_max_length_on_error` (logs the values of a failed call).
+
+If `auto_explain` is used, `auto_explain.log_parameter_max_length` must be 0.
+Check the hosted project's defaults before hosting.
+
+**Known limits:**
+
+- Reference times come from the phone and cannot be proven, so a tampered phone
+  could backdate. The 7-day window and, later, the balance check limit the
+  damage.
+- The chain is not a signature. Someone with full database rights could rebuild
+  it, and deleting the newest rows leaves a chain that still looks whole.
+  Keeping the latest hash somewhere else is a Phase 3 decision.
+- A mistyped or reused line code can block a reference. The line that sends it
+  second gets `conflict`, and its ledger does not show the transaction.
+- The parser accepts an amount of 0.00, a net sent above the amount, and figures
+  of 10^12 cents or more. The ledger answers `bad_format`. A later task makes
+  the parser treat such messages as unknown.
+- The skeleton guard stops real digits, not a name written in ASCII letters.
+  Only masking does that.
+- A skeleton with the Turkish letter `İ` is refused, because masking can leave a
+  character outside ASCII. The masking is fixed in a later core task.
+- Skeletons cut at 500 characters may get different fingerprints for one
+  wording, because the cut falls in different places.
+- `W. W` stays two runs, so a name with a full stop gives another fingerprint.
+- All empty messages share one fingerprint, so two lines with an empty message
+  raise an alert.
+- A new fingerprint rule needs a migration that drops and adds the `fingerprint`
+  column and its index. Replacing the function alone leaves the stored values as
+  they were.
+- Many lines that upload one new format at the same moment wait briefly for each
+  other.
+- `select *` on `ledger_conflicts` is refused, because owners may not read
+  `existing_transaction_id`. The Owner app must name the columns.
+- A call typed into a SQL window with its items written out puts those items in
+  the log when it fails. Never type real items there.
+- When Postgres itself stops a slow call, the phone gets Postgres's own message,
+  code `57014`, instead of `upload_failed`. Nothing is stored.
+- A body that Postgres cannot read, such as one with the escape `\u0000` or a
+  device id that is not a uuid, fails before `upload_batch` starts. The phone
+  gets Postgres's own code (`22P05` or `22P02`), and the log can hold a short
+  piece of that body. The app never sends such text: masking removes it, and the
+  other texts have fixed forms.
+
+**For Task 7** (the phone's upload queue):
+
+- Queue each item with the device id it was captured under. A phone that pairs
+  again gets a new device id.
+- Match answers to items by `client_item_id`, and keep that id for every retry.
+- Send again later: `future_time`, `upload_failed`, code `57014` and any call
+  without an answer. What was already stored comes back as `duplicate`.
+- Treat any other error code like `upload_failed`.
+- If a batch keeps failing in one of these ways, send its items one by one, so
+  that one item cannot hold up the others.
+- Final, do not send again: `stored`, `duplicate`, `conflict`, `before_pairing`,
+  `after_end` and `upload_window_closed`. Keep and report the last four, so that
+  no transaction disappears unseen.
+- Never drop a `bad_format` item silently: keep it and report it.
+- `ParsedSms.toMap()` also gives `provider` and `reference_time`. Leave them
+  out, or the item is `bad_format`. Add `kind`, `client_item_id`, `sms_time` and
+  `received_at`; times are UTC text ending in `Z`.
+
+---
+
+## 9. Test data (fixtures) and tests
+
+The parser, masking and capture tests. The database tests are in sections 7 and 8.
 All under `mobile/packages/core/test/`:
 
 | Path | What it holds |
@@ -547,14 +788,14 @@ Public fixtures use only the reserved fake ranges: customer numbers
 
 ---
 
-## 9. How data flows
+## 10. How data flows
 
 1. EcoCash sends an SMS to the line's company phone. *(EcoCash)*
 2. Android wakes the Agent app, which reads only messages from `+263164USD` from the inbox (see section 6). *(built in Task 4)*
 3. The parser in `floatwatch_core` turns the text into numbers, then the text, customer names and customer numbers are thrown away. *(parser built in Task 2; connected to the Agent app in Task 4, which keeps counts only)*
    For a message the parser does not recognise, the app also keeps a masked skeleton. *(function built in Task 3; not connected yet)*
-4. The parsed numbers wait in a queue on the phone, then upload to Supabase; each transaction reference is stored only once per line. *(the tables: Task 6; the queue and upload: later)*
-5. Supabase keeps each owner's lines separate (row-level security, see section 7) *(built in Task 5)* and works out float and calculated cash. *(Task 6 and later)*
+4. The parsed numbers wait in a queue on the phone, then upload to Supabase; each transaction reference is stored only once per line code. *(the database side, see section 8: built in Task 6; the queue and the upload from the phone: Task 7)*
+5. Supabase keeps each owner's lines separate (row-level security, see section 7) *(built in Task 5)* and works out float and calculated cash. *(Phase 3)*
 6. The Owner app shows float, calculated cash, alerts and reconciliation against the worker's blind closing count. *(later)*
 
 Float is read from the balance in each SMS. Cash is calculated, never typed
@@ -562,7 +803,7 @@ by the worker.
 
 ---
 
-## 10. Status today
+## 11. Status today
 
 **Built:**
 
@@ -572,15 +813,16 @@ by the worker.
 - Task 3: masked skeletons, and the narrower rule for an unknown message's balance;
 - Task 4: SMS wake-up and inbox capture in the Agent app, passing all nine device tests on the Samsung (Android 10). The app uses the parser; the masking is not connected yet;
 - Task 4.5: the deleted-message check and the debug screen's self-refresh, passing the device tests on the Samsung (Android 10);
-- Task 5: identity and access in the local database: owners, lines, phones and pairing codes, with row-level security and 239 pgTAP checks.
+- Task 5: identity and access in the local database: owners, lines, phones and pairing codes, with row-level security;
+- Task 6: the transaction ledger in the local database: append-only transactions in a hash chain, unknown messages, conflicts, the support alert table, the upload function and the race script. The database has 577 pgTAP checks in all.
 
 **Not built yet:** pairing and sign-in in the apps, storing transactions and
-skeletons on the phone and in the database, upload, alerts and reports, a
-hosted database, and testing on Android 13+ (Task 4b).
+skeletons on the phone and uploading them, float and calculated cash, sending
+alerts, reports, a hosted database, and testing on Android 13+ (Task 4b).
 
 ---
 
-## 11. Rules that hold everywhere
+## 12. Rules that hold everywhere
 
 - **Money is whole cents** (an integer). USD 1,040.00 is `104000`.
 - **No real data** in the repository. Real samples stay in git-ignored
