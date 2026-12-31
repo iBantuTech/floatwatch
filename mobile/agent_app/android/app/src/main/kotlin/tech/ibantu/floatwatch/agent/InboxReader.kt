@@ -32,7 +32,7 @@ class InboxReader(context: Context) {
 
     /**
      * The high-water marks of the accepted messages already in the inbox,
-     * for the first run: the largest inbox id and, separately, the latest
+     * for a pairing: the largest inbox id and, separately, the latest
      * time. Both come from one query, so they describe the same moment: a
      * message arriving meanwhile is either wholly in the start or wholly
      * after it. Reads only ids and dates, never a body. Null when the inbox

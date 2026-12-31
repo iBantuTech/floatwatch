@@ -26,6 +26,8 @@ firebase_options.dart
 .env.*
 !.env.example
 *.pem
+mobile/agent_app/config/*
+!mobile/agent_app/config/supabase.example.json
 
 # Supabase local state
 backend/supabase/.branches/

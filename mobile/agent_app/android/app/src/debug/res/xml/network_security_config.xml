@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only: unencrypted HTTP to this phone itself, which
+     "adb reverse" leads to the local Supabase stack on the computer. Everything
+     else must be HTTPS. Android's rules may not cover connections made by Dart,
+     so supabase_config.dart checks the address as well. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

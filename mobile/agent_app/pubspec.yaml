@@ -38,6 +38,13 @@ dependencies:
   floatwatch_core:
     path: ../packages/core
 
+  # Sign-in and pairing. Pinned exactly: the app relies on how this version
+  # stores, restores and drops the phone's session. Read its source again
+  # before changing it.
+  supabase_flutter: 2.18.6
+  # For session_guard_client.dart; supabase_flutter uses it too.
+  http: ^1.6.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

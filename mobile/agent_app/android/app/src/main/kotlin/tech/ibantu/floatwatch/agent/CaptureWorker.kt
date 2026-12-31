@@ -34,20 +34,25 @@ import kotlinx.coroutines.withTimeout
  * The capture job. WorkManager runs it in the background, even when the app
  * is closed.
  *
- * It reads new EcoCash messages from the inbox (after the saved position),
- * hands them to Dart in a headless Flutter engine (Dart with no screen), and
- * saves the summary Dart returns. The position moves only after Dart has
- * answered and the save has reached the disk; if anything fails, the same
- * messages are read next time. A save that does not reach the disk is
- * recorded as `store_failed`.
+ * It works only while the phone is paired, and for the device the phone was
+ * when the run began ([CaptureStore.beginRun]). Every save names that device.
+ * Once the phone is another device, the run saves nothing more and ends; that
+ * is not a failure, and the new device has its own run.
+ *
+ * It reads new EcoCash messages from the inbox (after the saved position,
+ * which the pairing sets), hands them to Dart in a headless Flutter engine
+ * (Dart with no screen), and saves the summary Dart returns. The position
+ * moves only after Dart has answered and the save has reached the disk; if
+ * anything fails, the same messages are read next time. A save that does not
+ * reach the disk is recorded as `store_failed`.
  *
  * Each saved batch also records the inbox ids and times of its rows, in the
  * same write, as proof for the deleted-message check that they were read.
  * At the end of every run that is not stopped, and that has SMS permission,
  * it also runs that check ([ArrivalCheckWorker.check]), which never changes
  * this run's result or status. While a run is in progress, no check judges
- * ([CaptureStore.captureStarted]): the run may hold a message it has read
- * but not yet saved.
+ * ([CaptureStore.beginRun]): the run may hold a message it has read but not
+ * yet saved.
  *
  * Logs hold counts, inbox ids, times and error codes only: never message
  * text, senders, references or exception messages.
@@ -70,41 +75,40 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
         val store = CaptureStore(applicationContext)
         val started = System.currentTimeMillis()
 
-        if (applicationContext.checkSelfPermission(Manifest.permission.READ_SMS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            return fail(store, trigger, CaptureStore.ERROR_NO_PERMISSION, 0L)
+        // First of all, so an unpaired phone reads nothing from the inbox. A
+        // refused run has not begun, so there is nothing to end.
+        val run = store.beginRun(trigger, started)
+        val deviceId = run.deviceId
+        val start = run.from
+        if (deviceId == null || start == null) {
+            if (run.error == PairingState.ERROR_NOT_PAIRED) {
+                Log.i(TAG, "run skipped: trigger=$trigger reason=${run.error}")
+            } else {
+                Log.w(TAG, "run failed: trigger=$trigger error=${run.error}")
+            }
+            return Result.success()
         }
 
-        val reader = InboxReader(applicationContext)
         // Messages this run has received and saved so far, all batches included.
         var received = 0L
         try {
-            store.captureStarted()
-            var position = store.position()
-            if (position == null) {
-                // First run: start after the largest id and latest time
-                // already in the inbox, so old history is not imported. If
-                // the start is not saved, the next run tries again rather
-                // than skip ahead. The run then reads on from the start like
-                // any other, so a message saved after it (such as the one
-                // that woke this job) is not left waiting.
-                val start = read { reader.newestPosition() } ?: CaptureStore.Position(0L, 0L)
-                if (!store.startFrom(start.dateMillis, start.inboxId)) {
-                    return fail(store, trigger, CaptureStore.ERROR_STORE_FAILED, received)
-                }
-                Log.i(TAG, "first run: start set after inboxId=${start.inboxId}")
-                position = start
+            if (applicationContext.checkSelfPermission(Manifest.permission.READ_SMS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                return fail(store, deviceId, trigger, CaptureStore.ERROR_NO_PERMISSION, received)
             }
+            val reader = InboxReader(applicationContext)
+            var position: CaptureStore.Position = start
 
             // A job woken by an SMS may run before the Messages app has saved
             // the message, so it looks again a few times. This holds even
             // after it has caught up on earlier messages: they may not
-            // include the one that woke it.
-            var rereadsLeft = if (trigger == CaptureStore.TRIGGER_SMS) REREADS else 0
+            // include the one that woke it. The run after a pairing does the
+            // same: an SMS that arrived during the pairing woke no job.
+            var rereadsLeft = if (waitsForInbox(trigger)) REREADS else 0
             var batches = 0
             while (!isStopped) {
-                val from = position ?: break
+                val from = position
                 val rows = read { reader.readAfter(from, BATCH_LIMIT) }
                 if (rows.isEmpty()) {
                     if (rereadsLeft > 0) {
@@ -129,13 +133,16 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
                     inboxId = rows.maxOf { it.inboxId },
                 )
                 val runSoFar = received + rows.size
-                if (!store.recordSuccess(
-                        trigger, summary, System.currentTimeMillis(), runSoFar, reached,
-                        savedRows = rows.map { ArrivalMatcher.InboxDate(it.inboxId, it.dateMillis) },
-                    )
-                ) {
+                val result = store.recordSuccess(
+                    deviceId, trigger, summary, System.currentTimeMillis(), runSoFar, reached,
+                    savedRows = rows.map { ArrivalMatcher.InboxDate(it.inboxId, it.dateMillis) },
+                )
+                when (result) {
+                    CaptureStore.SaveResult.SAVED -> Unit
+                    CaptureStore.SaveResult.NOT_CURRENT -> return deviceChanged(trigger, received)
                     // Not saved: stop rather than read the same rows again.
-                    return fail(store, trigger, CaptureStore.ERROR_STORE_FAILED, received)
+                    CaptureStore.SaveResult.DISK_FAILED ->
+                        return fail(store, deviceId, trigger, CaptureStore.ERROR_STORE_FAILED, received)
                 }
                 batches++
                 received = runSoFar
@@ -163,13 +170,17 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
                 return Result.success()
             }
 
-            if (batches == 0 &&
-                !store.recordSuccess(
-                    trigger, mapOf("received" to 0), System.currentTimeMillis(), received,
+            if (batches == 0) {
+                val result = store.recordSuccess(
+                    deviceId, trigger, mapOf("received" to 0), System.currentTimeMillis(), received,
                     reached = null,
                 )
-            ) {
-                return fail(store, trigger, CaptureStore.ERROR_STORE_FAILED, received)
+                when (result) {
+                    CaptureStore.SaveResult.SAVED -> Unit
+                    CaptureStore.SaveResult.NOT_CURRENT -> return deviceChanged(trigger, received)
+                    CaptureStore.SaveResult.DISK_FAILED ->
+                        return fail(store, deviceId, trigger, CaptureStore.ERROR_STORE_FAILED, received)
+                }
             }
             Log.i(
                 TAG,
@@ -180,19 +191,19 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
             checkArrivals(trigger)
             return Result.success()
         } catch (e: SecurityException) {
-            return fail(store, trigger, CaptureStore.ERROR_NO_PERMISSION, received)
+            return fail(store, deviceId, trigger, CaptureStore.ERROR_NO_PERMISSION, received)
         } catch (e: InboxReadFailed) {
-            return fail(store, trigger, CaptureStore.ERROR_INBOX_READ_FAILED, received)
+            return fail(store, deviceId, trigger, CaptureStore.ERROR_INBOX_READ_FAILED, received)
         } catch (e: DartTimeout) {
-            return fail(store, trigger, CaptureStore.ERROR_DART_TIMEOUT, received)
+            return fail(store, deviceId, trigger, CaptureStore.ERROR_DART_TIMEOUT, received)
         } catch (e: DartFailed) {
-            return fail(store, trigger, CaptureStore.ERROR_DART_FAILED, received)
+            return fail(store, deviceId, trigger, CaptureStore.ERROR_DART_FAILED, received)
         } catch (e: CancellationException) {
             throw e // Android stopped the job; unsaved batches are read again
         } catch (e: Exception) {
             // Anything else (for example the engine failing to start). The
             // exception is never logged: its text could quote a message.
-            return fail(store, trigger, CaptureStore.ERROR_DART_FAILED, received)
+            return fail(store, deviceId, trigger, CaptureStore.ERROR_DART_FAILED, received)
         } finally {
             store.captureEnded()
             withContext(NonCancellable + mainThread) {
@@ -211,12 +222,31 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
      * [runReceived] is what this run had already saved before failing.
      * The deleted-message check still runs, unless SMS permission is missing,
      * since the inbox may be readable even when Dart or the store failed.
+     * A failure of a device the phone no longer is concerns nobody.
      */
-    private fun fail(store: CaptureStore, trigger: String, code: String, runReceived: Long): Result {
+    private fun fail(
+        store: CaptureStore,
+        deviceId: String,
+        trigger: String,
+        code: String,
+        runReceived: Long,
+    ): Result {
         store.captureEnded()
-        store.recordFailure(trigger, code, System.currentTimeMillis(), runReceived)
+        val result = store.recordFailure(
+            deviceId, trigger, code, System.currentTimeMillis(), runReceived,
+        )
+        if (result == CaptureStore.SaveResult.NOT_CURRENT) return deviceChanged(trigger, runReceived)
         Log.w(TAG, "run failed: trigger=$trigger error=$code")
         if (code != CaptureStore.ERROR_NO_PERMISSION) checkArrivals(trigger)
+        return Result.success()
+    }
+
+    /**
+     * The phone became another device during this run. Nothing more is saved
+     * or checked: the pairing has queued a run of its own.
+     */
+    private fun deviceChanged(trigger: String, runReceived: Long): Result {
+        Log.i(TAG, "run ended, paired again meanwhile: trigger=$trigger received=$runReceived")
         return Result.success()
     }
 
@@ -338,19 +368,24 @@ class CaptureWorker(context: Context, params: WorkerParameters) :
         private const val BATCH_LIMIT = 200
         private const val REREADS = 3
         private const val REREAD_DELAY_MS = 5_000L
-        private const val SMS_START_DELAY_S = 3L
+        private const val INBOX_START_DELAY_S = 3L
         private const val DART_TIMEOUT_MS = 30_000L
+
+        /** Whether a message may have arrived that is not in the inbox yet. */
+        private fun waitsForInbox(trigger: String): Boolean =
+            trigger == CaptureStore.TRIGGER_SMS || trigger == CaptureStore.TRIGGER_PAIRING
 
         /**
          * Queues a capture run. One unique job: a run asked for while one is
          * going waits and runs afterwards (APPEND_OR_REPLACE). A run woken by
-         * an SMS starts after a short wait, so the message is in the inbox.
+         * an SMS, or following a pairing, starts after a short wait, so the
+         * message is in the inbox.
          */
         fun enqueue(context: Context, trigger: String) {
             val builder = OneTimeWorkRequestBuilder<CaptureWorker>()
                 .setInputData(workDataOf(KEY_TRIGGER to trigger))
-            if (trigger == CaptureStore.TRIGGER_SMS) {
-                builder.setInitialDelay(SMS_START_DELAY_S, TimeUnit.SECONDS)
+            if (waitsForInbox(trigger)) {
+                builder.setInitialDelay(INBOX_START_DELAY_S, TimeUnit.SECONDS)
             }
             WorkManager.getInstance(context).enqueueUniqueWork(
                 WORK_NAME,

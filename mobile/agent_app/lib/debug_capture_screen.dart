@@ -23,6 +23,10 @@ class DebugCaptureScreen extends StatefulWidget {
 }
 
 class _DebugCaptureScreenState extends State<DebugCaptureScreen> {
+  /// The screen that listens to [statusChannel]: the one opened last. The
+  /// channel holds one listener only.
+  static _DebugCaptureScreenState? _listener;
+
   Map<Object?, Object?>? _status;
   bool _loading = true;
   bool _failed = false;
@@ -34,13 +38,19 @@ class _DebugCaptureScreenState extends State<DebugCaptureScreen> {
   @override
   void initState() {
     super.initState();
+    _listener = this;
     statusChannel.setMethodCallHandler(_onNativeCall);
     _refresh();
   }
 
   @override
   void dispose() {
-    statusChannel.setMethodCallHandler(null);
+    // A closed screen is removed only after its closing animation, when a new
+    // one may already be listening.
+    if (identical(_listener, this)) {
+      _listener = null;
+      statusChannel.setMethodCallHandler(null);
+    }
     super.dispose();
   }
 
@@ -96,6 +106,8 @@ class _DebugCaptureScreenState extends State<DebugCaptureScreen> {
     } on MissingPluginException {
       // Same.
     }
+    // The app may have closed this screen while Android was asking.
+    if (!mounted) return;
     _onRefresh();
   }
 
@@ -150,6 +162,8 @@ class _DebugCaptureScreenState extends State<DebugCaptureScreen> {
     final warning = Theme.of(context).colorScheme.error;
 
     return [
+      Text(_pairedText(status)),
+      const SizedBox(height: 16),
       // The opening sentence describes the real app; in a debug build with
       // a test sender it is not the whole truth, so say so before access
       // is granted, and keep saying it after.
@@ -180,7 +194,7 @@ class _DebugCaptureScreenState extends State<DebugCaptureScreen> {
         _row('Received', _number(status['last_run_received'])),
         if (lastError != null) _row('Error', _text(lastError)),
       ],
-      _heading(context, 'Totals since install'),
+      _heading(context, 'Totals since pairing'),
       _row('Received', _number(status['total_received'])),
       _row('Parsed', _number(status['total_parsed'])),
       _row('Unknown', _number(status['total_unknown'])),
@@ -219,6 +233,25 @@ class _DebugCaptureScreenState extends State<DebugCaptureScreen> {
         ],
       ),
     );
+  }
+}
+
+/// One text that wraps: too wide for a row on a small phone. Of the device id
+/// only the first 8 characters are shown.
+String _pairedText(Map<Object?, Object?> status) {
+  switch (status['capture_state']) {
+    case 'paired':
+      final id = status['device_id'];
+      final short = id is! String
+          ? '–'
+          : id.length > 8
+              ? id.substring(0, 8)
+              : id;
+      return 'Paired: yes, since ${_time(status['paired_at'])}, device $short';
+    case 'ended':
+      return 'Paired: ended at ${_time(status['ended_at'])}';
+    default:
+      return 'Paired: –';
   }
 }
 
