@@ -148,7 +148,13 @@ function Get-Reason($Result) {
 
 # The CLI resets the local database unless it is told otherwise.
 function Reset-Database {
-  $reset = Wait-Program (Start-Program 'cmd.exe' '/d /c npx supabase db reset' '') 600
+  # Windows needs cmd.exe to start npx. On GitHub's Linux computers npx starts directly.
+  $started = if ($env:OS -eq 'Windows_NT') {
+    Start-Program 'cmd.exe' '/d /c npx supabase db reset' ''
+  } else {
+    Start-Program 'npx' 'supabase db reset' ''
+  }
+  $reset = Wait-Program $started 600
   if ($reset.Code -ne 0) { throw "db reset failed (exit code $($reset.Code)): $(Get-Reason $reset)" }
   foreach ($attempt in 1..30) {
     if ((Invoke-Sql 'select 1;').Code -eq 0) { return }
