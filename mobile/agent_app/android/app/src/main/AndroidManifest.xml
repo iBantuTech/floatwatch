@@ -4,13 +4,19 @@
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <uses-permission android:name="android.permission.READ_SMS" />
 
+    <!-- To reach the FloatWatch server: sign-in and pairing. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- allowBackup is off so the capture status (which holds the last
-         reference) is never copied to a cloud backup. -->
+         reference) and the phone's sign-in are never copied to a cloud backup.
+         dataExtractionRules says the same for Android 12 and later, and also
+         for a copy to a new phone. -->
     <application
         android:label="agent"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
-        android:allowBackup="false">
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules">
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -3,9 +3,10 @@
 // the public fixture cash_in_present_01.
 
 import 'package:agent/debug_capture_screen.dart';
-import 'package:agent/main.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/paired_app.dart';
 
 const Map<String, Object?> _beforePermission = {
   'sms_permission': false,
@@ -62,7 +63,7 @@ void main() {
   testWidgets('before permission: the button and "No runs yet"',
       (tester) async {
     _fakeStatus(_beforePermission);
-    await tester.pumpWidget(const MyApp());
+    await tester.pumpWidget(await pairedApp());
     await tester.pumpAndSettle();
 
     expect(find.text('Debug: capture'), findsOneWidget);
@@ -73,7 +74,7 @@ void main() {
   testWidgets('after a capture: the reference and the type, no button',
       (tester) async {
     _fakeStatus(_afterCapture);
-    await tester.pumpWidget(const MyApp());
+    await tester.pumpWidget(await pairedApp());
     await tester.pumpAndSettle();
 
     await tester.scrollUntilVisible(find.text('CI261118.1849.T1000001'), 200);
@@ -85,7 +86,7 @@ void main() {
 
   testWidgets('a channel failure shows "Status unavailable"', (tester) async {
     _fakeStatus(null);
-    await tester.pumpWidget(const MyApp());
+    await tester.pumpWidget(await pairedApp());
     await tester.pumpAndSettle();
 
     expect(find.text('Status unavailable'), findsOneWidget);
@@ -93,7 +94,7 @@ void main() {
 
   testWidgets('a test sender built in: the warning is shown', (tester) async {
     _fakeStatus(_beforePermission);
-    await tester.pumpWidget(const MyApp());
+    await tester.pumpWidget(await pairedApp());
     await tester.pumpAndSettle();
 
     expect(find.text(testSenderWarning), findsOneWidget);
@@ -101,7 +102,7 @@ void main() {
 
   testWidgets('no test sender: no warning', (tester) async {
     _fakeStatus(_noTestSender);
-    await tester.pumpWidget(const MyApp());
+    await tester.pumpWidget(await pairedApp());
     await tester.pumpAndSettle();
 
     expect(find.text(testSenderWarning), findsNothing);

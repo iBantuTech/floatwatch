@@ -29,6 +29,9 @@ import java.util.concurrent.TimeUnit
  * capture has not reached keeps its arrival waiting. While a capture run is
  * in progress, the check judges nothing and tries again later.
  *
+ * It works only while the phone is paired, and for the device the phone was
+ * when the check began. Once the phone is another device, it saves nothing.
+ *
  * Reads only inbox ids and times, never the body. Logs counts and error
  * codes only.
  */
@@ -85,9 +88,11 @@ class ArrivalCheckWorker(context: Context, params: WorkerParameters) :
          * save failed, or an arrival is still waiting for capture, too young
          * to judge, recorded after the snapshot, or held back because a
          * capture run was in progress (it makes its own check once it has
-         * saved). Returns false when everything is settled, or SMS permission
-         * is missing (the next app start handles that). Never throws; on any
-         * failure the arrivals stay pending.
+         * saved). Returns false when everything is settled, when SMS permission
+         * is missing (the next app start handles that), when the phone is not
+         * paired, or when it became another device meanwhile (whose arrivals
+         * schedule their own check). Never throws; on any failure the
+         * arrivals stay pending.
          */
         fun check(context: Context, trigger: String): Boolean {
             val app = context.applicationContext
@@ -101,16 +106,22 @@ class ArrivalCheckWorker(context: Context, params: WorkerParameters) :
                 try {
                     val store = CaptureStore(app)
                     // Step 1, before the inbox is read: which arrivals this
-                    // check may judge, and the time it judges them at.
-                    val snapshot = store.startCheck()
-                    val oldest = snapshot.oldestMillis ?: return false
+                    // check may judge, and the time it judges them at. Null
+                    // while the phone is not paired.
+                    val started = store.startCheck() ?: return false
+                    val oldest = started.snapshot.oldestMillis ?: return false
 
                     // Step 2: inbox ids and times only.
                     val inbox = InboxReader(app).datesSince(oldest - ArrivalMatcher.GRACE_MS)
 
                     // Step 3: verdicts worked out and saved in one locked
                     // step, on the arrivals and proof as they are then.
-                    val judged = store.judgeArrivals(inbox, snapshot)
+                    val end = store.judgeArrivals(started, inbox)
+                    if (end.result == CaptureStore.SaveResult.NOT_CURRENT) {
+                        Log.i(TAG, "arrival check ended, paired again meanwhile: trigger=$trigger")
+                        return false
+                    }
+                    val judged = end.judged
                     if (judged == null) {
                         Log.w(TAG, "arrival check failed: trigger=$trigger error=${CaptureStore.ERROR_STORE_FAILED}")
                         return true

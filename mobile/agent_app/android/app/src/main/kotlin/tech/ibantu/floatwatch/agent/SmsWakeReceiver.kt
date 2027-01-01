@@ -17,6 +17,9 @@ import android.util.Log
  * many parts it has, so one arrival is recorded per broadcast. Nothing is
  * logged or kept for any other sender, so the log never shows that a
  * personal SMS arrived.
+ *
+ * While the phone is not paired it does nothing at all. A message that
+ * arrives during a pairing is found by the run that follows the pairing.
  */
 class SmsWakeReceiver : BroadcastReceiver() {
 
@@ -28,14 +31,22 @@ class SmsWakeReceiver : BroadcastReceiver() {
             val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
             val accepted = parts.any { part -> SenderRules.isAccepted(part?.originatingAddress) }
             if (!accepted) return
-            // Capture first, so a storage problem below can never stop it.
+            val store = CaptureStore(context)
+            if (!store.pairing().recordsArrivals) return
+            // Capture first, so a failed save below can never stop it.
             CaptureWorker.enqueue(context, CaptureStore.TRIGGER_SMS)
-            val recorded = CaptureStore(context).recordArrival(arrivedAt)
-            ArrivalCheckWorker.schedule(context)
-            if (recorded) {
-                Log.i(TAG, "sms: capture queued")
-            } else {
-                Log.w(TAG, "sms: capture queued, arrival not saved error=${CaptureStore.ERROR_STORE_FAILED}")
+            when (store.recordArrival(arrivedAt)) {
+                CaptureStore.SaveResult.SAVED -> {
+                    ArrivalCheckWorker.schedule(context)
+                    Log.i(TAG, "sms: capture queued")
+                }
+                CaptureStore.SaveResult.DISK_FAILED -> {
+                    ArrivalCheckWorker.schedule(context)
+                    Log.w(TAG, "sms: capture queued, arrival not saved error=${CaptureStore.ERROR_STORE_FAILED}")
+                }
+                // The phone ended in this very moment: nothing to check, and
+                // the queued run ends by itself.
+                CaptureStore.SaveResult.NOT_CURRENT -> Unit
             }
         } catch (e: Exception) {
             // Ignore this SMS rather than crash; the next app start catches up.

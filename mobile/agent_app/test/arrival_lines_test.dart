@@ -5,10 +5,11 @@
 import 'dart:async';
 
 import 'package:agent/debug_capture_screen.dart';
-import 'package:agent/main.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'support/paired_app.dart';
 
 /// An invented moment, in milliseconds since 1970.
 const int _t = 1795000000000;
@@ -52,7 +53,7 @@ void _fakeStatus(Map<String, Object?> status) {
 
 /// Opens the screen and scrolls to the deleted-message section at the bottom.
 Future<void> _openAtSection(WidgetTester tester) async {
-  await tester.pumpWidget(const MyApp());
+  await tester.pumpWidget(await pairedApp());
   await tester.pumpAndSettle();
   await tester.scrollUntilVisible(find.text('Waiting to confirm'), 200);
   await tester.pumpAndSettle();
@@ -185,7 +186,7 @@ void main() {
       return _with({'deleted_before_read': 1, 'last_deleted_arrival_at': _t});
     });
 
-    await tester.pumpWidget(const MyApp());
+    await tester.pumpWidget(await pairedApp());
     await tester.pump();
     expect(calls, 1);
 

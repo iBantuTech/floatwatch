@@ -4,7 +4,7 @@ A plain-English map of the system: what each part is, where it lives and how
 data moves through it. Keep it current: update it in any task that changes
 the structure.
 
-Last updated: Task 6 (transaction ledger), December 2026.
+Last updated: Task 7 (pairing and sign-in in the Agent app), December 2026.
 
 ---
 
@@ -23,11 +23,14 @@ reconciliation.
 C:\dev\fw
 ├── mobile/                          Flutter pub workspace (root pubspec lists the three members)
 │   ├── agent_app/                   Agent app: runs on the line's company phone (Android only)
+│   │   ├── config/                  which server the app is built for; only the example file is committed (see section 6)
 │   │   ├── lib/                     Dart: the app start, the capture entry point and the debug screen (see section 6)
-│   │   ├── test/                    Dart: debug screen tests
+│   │   │   └── pairing/             pairing and sign-in: the screen, the steps, the server and the phone's side (see section 6)
+│   │   ├── test/                    Dart: tests of the pairing, the start of the app and the debug screen
 │   │   └── android/app/src/
-│   │       ├── main/kotlin/…/agent/ Kotlin: SMS receiver, capture job, inbox reader, saved state, deleted-message check (see section 6)
-│   │       └── test/kotlin/…/agent/ Kotlin unit tests, run on the computer (the arrival matcher and ledger)
+│   │       ├── main/kotlin/…/agent/ Kotlin: SMS receiver, capture job, inbox reader, pairing state, saved state, deleted-message check (see section 6)
+│   │       ├── debug/               debug builds only: allows unencrypted HTTP to the phone itself
+│   │       └── test/kotlin/…/agent/ Kotlin unit tests, run on the computer (the pairing state, the arrival matcher and ledger)
 │   ├── owner_app/                   Owner app: for line owners (Android and iOS)
 │   └── packages/core/               floatwatch_core: shared code used by both apps
 │       ├── lib/
@@ -46,6 +49,7 @@ C:\dev\fw
 │           └── *_test.dart          checks on the fixtures, and the version test
 ├── backend/supabase/                Supabase project (see sections 7 and 8)
 │   ├── config.jsonc                 settings of the local stack
+│   ├── dev/                         a script that makes a pairing code for a test phone (see section 7)
 │   ├── migrations/                  dated SQL files that build the database, run in order
 │   ├── race-checks/                 a script that makes two connections compete (see section 8)
 │   └── tests/                       pgTAP tests, run inside Postgres
@@ -59,7 +63,7 @@ C:\dev\fw
 
 | Part | What it is | Today | Later |
 | --- | --- | --- | --- |
-| `agent_app` | Flutter + Kotlin app, id `tech.ibantu.floatwatch.agent`, Android only | wakes on an EcoCash SMS and on app start, reads new EcoCash messages from the phone's inbox, parses them and keeps counts only, shown on a debug screen (Task 4); flags an EcoCash message deleted before it was read (Task 4.5) | stores the parsed numbers and skeletons, queues them for upload, real consent screen and pairing |
+| `agent_app` | Flutter + Kotlin app, id `tech.ibantu.floatwatch.agent`, Android only | signs in anonymously and pairs with a line through a typed code (Task 7); while paired, wakes on an EcoCash SMS and on app start, reads new EcoCash messages from the phone's inbox, parses them and keeps counts only, shown on a debug screen (Task 4); flags an EcoCash message deleted before it was read (Task 4.5) | stores the parsed numbers and skeletons, queues them for upload (Task 8), QR codes, real consent screen |
 | `owner_app` | Flutter app, id `tech.ibantu.floatwatch.owner`, Android and iOS | starter app showing the core version | each line's float, calculated cash, alerts, red flags, reconciliation, reports |
 | `floatwatch_core` | Shared package for both apps: parser, models, masking | inbox batch processing (Task 4); masking function (Task 3); EcoCash parser and its result model (Task 2); test fixtures and their checks (Task 1) | — |
 | `backend/supabase` | Supabase: Postgres, auth, row-level security, Edge Functions, scheduled jobs | local stack only (CLI 3.6.0, ports 544xx): owners, lines, phones and pairing codes, with row-level security (Task 5); the transaction ledger and the upload function (Task 6) | float and calculated cash (Phase 3); push alerts through Firebase Cloud Messaging (Phase 3) |
@@ -149,17 +153,23 @@ stay in a skeleton.
 
 Turns every new EcoCash message in the phone's inbox into parsed results,
 once each, even when the app is closed. Capture and catch-up are the same
-code path.
+code path. It works only while the phone is paired (see "Pairing on the phone"
+below). Before that, and after the pairing has ended, no sender or text is read
+from the inbox: the pairing reads only the ids and times of EcoCash messages, and
+the debug screen counts them.
 
 How a message goes through:
 
 1. **Wake-up.** When an SMS arrives, Android wakes the receiver. It looks only
-   at the sender. If the sender is `+263164USD` (or the debug test sender), it
-   queues the capture job; otherwise it does nothing and logs nothing.
-   Opening the app also queues the job, to catch up on anything missed.
-2. **Job.** WorkManager runs one capture job at a time (`ecocash-capture`). A
-   job woken by an SMS waits 3 seconds first and looks again up to three
-   times, because the Messages app may not have saved the message yet.
+   at the sender. If the sender is `+263164USD` (or the debug test sender) and
+   the phone is paired, it queues the capture job; otherwise it does nothing
+   and logs nothing. Opening the app also queues the job, to catch up on
+   anything missed.
+2. **Job.** WorkManager runs one capture job at a time (`ecocash-capture`).
+   First it checks that the phone is paired; if not, it ends without reading
+   the inbox. It works for the device the phone is at that moment. A job woken
+   by an SMS, or following a pairing, waits 3 seconds first and looks again up
+   to three times, because the Messages app may not have saved the message yet.
 3. **Inbox read.** The job reads EcoCash messages not yet processed, up to
    200 at a time: first any whose inbox id is old but whose time is new (a
    reused id), in time order, then the rest in inbox id order, so a batch
@@ -180,32 +190,33 @@ How a message goes through:
    If anything fails, or the inbox gives no
    answer, the run records an error code and the same messages are read next
    time. A save that does not reach the disk is recorded as `store_failed`
-   (but see the known limits).
+   (but see the known limits). Each save names the run's device. Once the
+   phone has been paired again, a run of the old device saves nothing more.
 
-**The first run** (on a new install) starts after the largest inbox id and
-the latest time already in the inbox, both read together in one query, so
-old history is not imported. It then reads on from there like any other
-run. If the inbox cannot be read, the first run does not start; it tries
-again next time.
+**Where capture starts** is set by the pairing: after the largest inbox id and
+the latest time that were in the inbox just before the pairing code was sent,
+both read together in one query. So old history is not imported, and a message
+that arrives while the pairing is under way is still captured. An inbox that
+cannot be read stops the pairing; it never counts as an empty inbox.
 
 | File | What it holds |
 | --- | --- |
 | `core: lib/src/capture/inbox_batch.dart` | `processInboxBatch`: a batch of inbox messages in, a summary of counts out. Pure Dart |
 | `agent_app: lib/capture_entry.dart` | The Dart entry point the job starts; passes each batch to `processInboxBatch` |
-| `agent_app: lib/debug_capture_screen.dart` | Debug screen: permission, last run, totals, last reference, the deleted-message check. Refreshes itself when a background job changes |
-| `agent_app: lib/main.dart` | Queues a catch-up on app start and shows the debug screen |
+| `agent_app: lib/debug_capture_screen.dart` | Debug screen: the pairing, permission, last run, totals since the pairing, last reference, the deleted-message check. Refreshes itself when a background job changes |
+| `agent_app: lib/main.dart` | Queues a catch-up on app start, runs the pairing check and chooses the screen |
 | `agent_app: test/arrival_lines_test.dart` | Tests the debug screen's deleted-message lines and its self-refresh, including a change reported during a refresh |
-| `SmsWakeReceiver.kt` | The receiver: checks the sender, queues the job, records the arrival time and queues the delayed check |
+| `SmsWakeReceiver.kt` | The receiver: checks the sender and the pairing, queues the job, records the arrival time and queues the delayed check |
 | `CaptureWorker.kt` | The job: reads the inbox, runs Dart, saves the result, then runs the deleted-message check |
 | `InboxReader.kt` | Inbox queries: messages after a position, the newest position, a count, and the ids and times since a moment (for the check) |
-| `CaptureStore.kt` | What the app keeps between runs (see below), including the captured rows saved with each batch; the status is read as one snapshot |
+| `CaptureStore.kt` | What the app keeps between runs (see below), including the pairing and the captured rows saved with each batch; the status is read as one snapshot |
 | `ArrivalMatcher.kt` | The deleted-message check's decision: read, waiting, pending or deleted for each arrival. Pure Kotlin, numbers only |
 | `ArrivalCheckWorker.kt` | Runs the check, after each capture run and 150 s after the latest arrival; retries while anything is left or a check failed |
 | `ArrivalLedger.kt` | The check's bookkeeping: arrival ids, the snapshot a check starts from, applying the verdicts and pruning the proof. Pure Kotlin, numbers only |
 | `ArrivalMatcherTest.kt` | 22 unit tests for the matcher (`.\gradlew.bat testDebugUnitTest` in `agent_app\android`). On a fresh clone, run `flutter build apk --debug` in `agent_app` once first: Flutter writes the git-ignored Gradle wrapper and `local.properties` |
 | `ArrivalLedgerTest.kt` | 18 unit tests for the bookkeeping, including the clock moving back, the clock moving forward, a long pause before judging, a capture run in progress, a deferred arrival's proof after the clock moved back, and a deferred arrival whose message was not read |
 | `SenderRules.kt` | The accepted senders |
-| `MainActivity.kt` | The SMS permission request, the debug screen's status, and `statusChanged` when a background job changes |
+| `MainActivity.kt` | The SMS permission request, the debug screen's status, `statusChanged` when a background job changes, and the phone's part of a pairing |
 
 **Kept on the phone** (app-private storage, not backed up): the position
 (the largest inbox id and the latest time processed, kept separately),
@@ -216,10 +227,13 @@ and a time each) and the next arrival id, the captured rows (inbox id and
 inbox time) not yet used to close an arrival, kept while within 60 seconds
 of an arrival still to judge or less than 2 minutes old, the count of
 messages deleted before reading, the arrival time of the last one, and how
-many arrivals were dropped because the list was full. **Never kept:**
-message text, names, numbers or amounts.
+many arrivals were dropped because the list was full. A new pairing removes all
+of this except the next arrival id, so an id is never used twice, and sets a new
+position. What the pairing itself keeps is listed under "Pairing on the phone".
+**Never kept:** message text, names, numbers or amounts.
 
-**Logs** hold only counts, inbox ids, triggers, times and error codes.
+**Logs** hold only counts, inbox ids, triggers, times, error codes, why a
+pairing ended, and at most the first 8 characters of a device id.
 
 **The debug test sender.** A debug build also accepts one test phone number,
 read from the git-ignored `local.properties`. In a debug build, every message
@@ -242,9 +256,13 @@ that only sends test messages. A release build has none.
   start.
 - A batch can go over 200 messages only when messages share the same
   millisecond.
-- A message already in the inbox when the first run sets its start counts
-  as old history, even the one that woke it. Setting the start at consent
-  or pairing is for the planner.
+- A message already in the inbox just before the pairing counts as old history
+  and is never read.
+- Messages that capture has not read yet when the app learns that its pairing has
+  ended are not read any more, also those from before the end. Task 8 decides on
+  one last catch-up under the old device id.
+- A run under way when the phone ends may finish, also with messages that arrive
+  in those few seconds. The server refuses what came after the end.
 - A message with a reused inbox id is caught by its time only. It can still
   be missed if the phone's clock was moved back, or if a message just read
   is deleted and its id reused within the same millisecond; the
@@ -253,12 +271,178 @@ that only sends test messages. A release build has none.
 - An unknown message is counted, but its skeleton is not kept yet.
 - Tested on Android 10 only (the Samsung); Android 13+ is Task 4b.
 
+### Pairing on the phone
+
+Ties the phone to one line, and decides whether it may capture. The server's
+side is in section 7. The app has no owner sign-in and no password: the phone
+gets its own anonymous account, and the owner's one-time code binds that account
+to a line.
+
+**The three states**, kept in Kotlin so that background work knows them without
+Dart or a connection:
+
+| State | What the worker sees | Capture |
+| --- | --- | --- |
+| not paired | the pairing screen | off |
+| paired | the capture status (the debug screen for now) | on |
+| ended | the pairing screen with the reason, and a button to the capture status | off |
+
+Stored values that are damaged or unknown count as not paired, so they never
+lead to capture. The phone cannot unpair itself: only the owner can end a
+pairing, by unpairing the phone, pairing another one or archiving the line. It
+also ends when the phone's sign-in is gone.
+
+**What happens on "Pair":**
+
+1. **Code.** Spaces and dashes are taken out and capitals made small. What is
+   then not 32 hex characters is refused without asking the server.
+2. **SMS access.** Without it, there is no pairing.
+3. **Sign-in.** Normally done when the app opened; otherwise now.
+4. **Start.** The newest inbox position is read and saved, before the code is
+   sent.
+5. **Claim.** The code goes to `claim_pairing_code`, with the phone's model,
+   Android version and app version.
+6. **Save.** The device id, the time, the start of capture and the removal of
+   everything from before go to the disk in one write. Then a capture run is
+   queued.
+
+**When the answer is lost**, the server may already hold the phone as paired. The
+app then asks for its own device rows. An active one finishes the pairing with
+the start saved in step 4, so nothing that arrived meanwhile is missed. If that
+question fails too, the screen says "No connection" and keeps the code in the
+field; the next try, or the next app start, asks again. After any other answer
+the field is emptied.
+
+**At every app start** the app compares its state with its own device rows on the
+server:
+
+| Phone says | Server says | Result |
+| --- | --- | --- |
+| paired | this device is active | nothing changes |
+| paired | this device is replaced or unpaired | ended, `unpaired` |
+| paired | this account has no such device, or the phone's sign-in is gone | ended, `sign_in_lost` |
+| not paired or ended, with a claim whose outcome is open | an active device | the pairing is finished |
+| anything | no clear answer | nothing changes: a paired phone keeps capturing without a connection |
+
+Every question to the server has a limit of 15 seconds.
+
+**Keeping the sign-in.** The sign-in is the phone's identity. `supabase_flutter`
+2.18.6 forgets it after almost any refusal to renew it, even "too many requests".
+`SessionGuardClient` stands in between: only an answer that clearly says the
+sign-in is gone gets through; every other refusal is passed on as a temporary
+error, so the package keeps the sign-in and tries again.
+
+**Kept on the phone:** the state, the device id, when it was paired and ended and
+why, the start of a claim whose outcome is open, and the last 10 earlier devices
+with their times. Kotlin keeps these in the same file as the capture state. The
+sign-in is kept by `supabase_flutter` in a file of its own. Both are app-private
+and excluded from backup and from transfer to another phone. **Never kept:** the
+pairing code. **Never logged:** the code, the key, the sign-in, or more than the
+first 8 characters of a device id; the screen shows no more of it either.
+
+**Which server.** The address and the publishable key are built in with
+`--dart-define-from-file=config/supabase.local.json`. That file is git-ignored;
+`supabase.example.json` shows its form. Without usable values the app says that
+it isn't set up. HTTPS is accepted in every build; HTTP only in a debug build and
+only to the phone itself, which `adb reverse tcp:54421 tcp:54421` leads to the
+computer's local stack. There is no hosted server yet.
+
+| File | What it holds |
+| --- | --- |
+| `agent_app: lib/pairing/pairing_code.dart` | What counts as a pairing code |
+| `agent_app: lib/pairing/supabase_config.dart` | Checks the built-in address and key |
+| `agent_app: lib/pairing/session_guard_client.dart` | Keeps the sign-in through unclear refusals |
+| `agent_app: lib/pairing/pairing_server.dart` | The only file that talks to Supabase: sign-in, claim, own device rows. Only the open app uses it, never the background job |
+| `agent_app: lib/pairing/pairing_phone.dart` | Dart's side of the channel to Kotlin (`floatwatch/pairing`) |
+| `agent_app: lib/pairing/pairing_service.dart` | The order of the steps, and the check at app start |
+| `agent_app: lib/pairing/pairing_screen.dart` | The screen and its messages |
+| `PairingState.kt` | The rules for the three states, and what a new pairing does with every stored value. Pure Kotlin |
+| `PairingStateTest.kt` | 41 unit tests for those rules |
+| `agent_app: test/` | One test file for each Dart file above, and `start_routing_test.dart` for the choice of screen. `support/fake_pairing.dart` stands in for the server and the phone. With the debug screen's tests: 373 |
+| `src/main/res/xml/data_extraction_rules.xml` | Excludes everything from backup and transfer (Android 12 and later) |
+| `src/debug/res/xml/network_security_config.xml` | Debug builds: HTTP to `127.0.0.1` and `localhost` only |
+
+**When two things happen at once:**
+
+| At the same time | Result |
+| --- | --- |
+| An SMS arrives during the pairing | the receiver does nothing, but the message is past the saved start, so the run after the pairing reads it |
+| An SMS arrives just before the pairing is saved, and reaches the inbox just after | that run waits and looks again up to three times |
+| The claim works but its answer is lost, or the app is stopped before it is saved | finished at the next try or app start, with the first start |
+| A claim that timed out reaches the server during a second try | the server lets one win; the app then finds its active device |
+| "Pair" is tapped twice | the second tap gets the result of the first |
+| A sign-in is slow and "Pair" is tapped | the sign-in under way is used; a second one would make another account |
+| An old "ended" answer arrives after a new pairing | nothing changes, because it names the old device |
+| The phone is paired again during a capture run or a deleted-message check | the old one saves nothing |
+| The phone ends between the receiver's check and its save | the state is checked again under the lock, and nothing is recorded |
+
+**Checked on the Samsung** (Android 10) on 31 December 2026 against the local
+stack: a claim whose answer was lost, a message before, during and after the
+pairing, capture with the app closed, unpairing, pairing again, and a start
+without a server. The phone's log was searched for the code, the key and the
+session token: none found. On 1 January 2027 a lost sign-in was checked too, by
+resetting the local database. Being replaced by another phone and the backup
+rules were not tried on a phone.
+
+**Known limits (pairing):**
+
+- The phone learns that it has ended only when the app starts. Coming back to an
+  app still in memory is not a start, so on a counter phone it can take days.
+  Until then it shows the capture status and goes on capturing; the server
+  refuses what came after the end.
+- When starting the connection takes more than 15 seconds on a paired phone, the
+  check is not made until the next app start.
+- A permanent refusal by the sign-in server, other than "gone", looks like "No
+  connection". Clearing the app's data ends it.
+- `SessionGuardClient` causes more tries: after "too many requests" the package
+  asks again several times. Task 8 should consider waiting a minute.
+- With a slow phone clock, an expired sign-in is renewed too late, by about as
+  much as the clock is behind. In that gap, pairing and the check fail; nothing
+  is ended.
+- **Before upgrading `supabase_flutter`:** if a new version cannot read the saved
+  sign-in, it starts without one, and every paired phone ends with
+  `sign_in_lost`. Test an upgrade on a paired phone first.
+- If closing a failed start of the connection fails too, every later try fails
+  until the app is restarted.
+- The saved start stays after a refused code. A later typing mistake then asks
+  the server first, and offline it says "No connection".
+- After "No connection" the code stays visible until the next try or until the
+  screen closes. It works once, within its 10 minutes.
+- A message that arrives during a pairing is captured, but the server will refuse
+  it (`before_pairing`) when it is from before the minute in which the server
+  paired the phone. After a slow or lost answer that can be minutes. Task 8
+  decides what to do with it.
+- No arrival is recorded before the phone is paired, so a message deleted during
+  the pairing is not flagged.
+- Arrivals still waiting when a phone ends are never judged; the next pairing
+  removes them.
+- Only the last 10 earlier devices are remembered. The server never makes an
+  ended device active again.
+- When a pairing or its end does not reach the disk, only the running app knows of
+  it. The app saves it again each time it reads its pairing state: at app start,
+  after the check, and at every tap on "Pair". After a pairing, the capture run
+  writes it too. If Android stops the app before one of these works, the phone is
+  as it was before: an unfinished pairing is finished at the next app start, and a
+  phone that had ended captures again until the next app start ends it once more.
+- On Android 7, saving again can report success while the disk is still behind.
+  After a pairing, the capture run puts it right. After an end no run follows, so
+  the disk can go on saying "paired" until another value is saved; if the app is
+  stopped first, the next app start ends the phone again.
+- The sign-in is not encrypted beyond Android's own protection of app storage.
+- Development only: after `npx supabase db reset`, a phone that was never paired
+  still holds an account that is gone. Pairing fails for up to an hour; clearing
+  the app's data is quicker.
+
+**For Task 8:** uploading in the background needs the sign-in too. Two copies of
+the app must never both renew it: each renewal replaces the one before, and the
+phone could lose its identity.
+
 ### The deleted-message check
 
 Finds an EcoCash message that arrived but was deleted before FloatWatch could
 read it, and shows it on the debug screen with its arrival time.
 
-1. **Arrival.** When the receiver accepts an SMS, it records the arrival:
+1. **Arrival.** When the receiver accepts an SMS on a paired phone, it records the arrival:
    an id (one more than the last) and the time, two numbers and nothing
    else. It queues a check for 150 seconds later. Each new arrival moves
    that check back, so it runs after the latest one.
@@ -323,12 +507,10 @@ it. Its numbers are already captured.
 - After the phone's clock is moved back, an arrival "in the future" waits
   until the clock catches up.
 - A message with no recorded arrival (for example one that came while the
-  app was force-stopped, and was captured at the next app start) can stand
+  app was force-stopped, and was captured at the next app start, or one that
+  came during a pairing) can stand
   in for a deleted one within 60 seconds. That misses a flag; it never raises
   a false one.
-- An SMS that arrives before the first capture run has set its start counts
-  as old history and is never read, so its arrival is counted as deleted
-  before reading. This can happen only just after SMS access is first given.
 - If capture keeps failing, an arrival stays "Waiting to confirm": shown, not
   hidden. The delayed check keeps retrying, at most 5 hours apart.
 - Captured rows have no count limit: they are kept while within 60 seconds
@@ -344,9 +526,6 @@ it. Its numbers are already captured.
   receiver has recorded its arrival can close an older arrival instead;
   once its arrival is recorded, it can then be counted as deleted although
   it was read.
-- Arrivals saved by the build before arrival ids have no id. They are read
-  with id 0 and judged by the first check; a one-time change of the stored
-  format.
 - If EcoCash's stored address does not match the accepted sender, every
   message looks deleted. A flood of flags means an address mismatch (a Task
   4b check).
@@ -364,7 +543,8 @@ it. Its numbers are already captured.
 ## 7. Database: identity and access
 
 Decides who is who, and who can see what. It runs on the local Supabase stack
-only; no app uses it yet.
+only. The Agent app uses it to sign in, pair and learn that it has ended (see
+"Pairing on the phone" in section 6); the Owner app does not use it yet.
 
 ### Who is who
 
@@ -386,6 +566,7 @@ All under `backend/supabase/`:
 | `migrations/20261228154833_identity_tables.sql` | The four tables, their checks and indexes, and two helpers in the schema `internal`, which the apps cannot reach |
 | `migrations/20261228161950_identity_policies.sql` | The row-level security policies, and what signed-in users may read and write |
 | `migrations/20261228201734_pairing_functions.sql` | The five functions the apps call |
+| `dev/create-test-pairing.ps1` | Development only: plays the owner until the Owner app can (see below) |
 | `tests/01_two_owner_isolation_test.sql` | Neither owner can see or change anything of the other's (81 checks: 52 for this section, 29 for the ledger) |
 | `tests/02_owners_and_lines_test.sql` | What an owner can do with their own row and lines (68) |
 | `tests/03_pairing_test.sql` | Codes, claiming, replacing, unpairing, archiving (62) |
@@ -407,7 +588,26 @@ All under `backend/supabase/`:
 | `get_device_line` | phone | returns `id`, `provider`, `open_time`, `close_time` and `open_days` of its line |
 
 A phone uses `get_device_line` because policies choose rows, not columns, and
-owners and phones share one database role.
+owners and phones share one database role. The Agent app does not call it yet: to
+learn that it has ended it reads its own rows in `devices`, which also tell an
+ended device from an unknown one.
+
+**A pairing code for a test phone:**
+
+```
+powershell -ExecutionPolicy Bypass -File C:\dev\fw\backend\supabase\dev\create-test-pairing.ps1
+```
+
+It creates an invented owner and one line (code `099999`) when they are missing,
+and prints a new code and until when it is valid. With `-Unpair` it unpairs the
+phone on that line instead. It works only on the container
+`supabase_db_floatwatch` in this computer's own Docker, calls the real functions
+as that owner, prints no key and deletes nothing. Do not save its output: the
+code is a secret until it is used.
+
+Run `npx supabase db reset` before the database tests when a test phone has been
+paired. Some of those tests expect an empty database, and the reset ends that
+phone's pairing.
 
 ### How pairing works
 
@@ -740,7 +940,7 @@ Check the hosted project's defaults before hosting.
   piece of that body. The app never sends such text: masking removes it, and the
   other texts have fixed forms.
 
-**For Task 7** (the phone's upload queue):
+**For Task 8** (the phone's upload queue):
 
 - Queue each item with the device id it was captured under. A phone that pairs
   again gets a new device id.
@@ -790,11 +990,14 @@ Public fixtures use only the reserved fake ranges: customer numbers
 
 ## 10. How data flows
 
+Before anything else, the phone is paired with its line (see "Pairing on the
+phone" in section 6). *(built in Task 7, on the local stack)*
+
 1. EcoCash sends an SMS to the line's company phone. *(EcoCash)*
 2. Android wakes the Agent app, which reads only messages from `+263164USD` from the inbox (see section 6). *(built in Task 4)*
 3. The parser in `floatwatch_core` turns the text into numbers, then the text, customer names and customer numbers are thrown away. *(parser built in Task 2; connected to the Agent app in Task 4, which keeps counts only)*
    For a message the parser does not recognise, the app also keeps a masked skeleton. *(function built in Task 3; not connected yet)*
-4. The parsed numbers wait in a queue on the phone, then upload to Supabase; each transaction reference is stored only once per line code. *(the database side, see section 8: built in Task 6; the queue and the upload from the phone: Task 7)*
+4. The parsed numbers wait in a queue on the phone, then upload to Supabase; each transaction reference is stored only once per line code. *(the database side, see section 8: built in Task 6; the queue and the upload from the phone: Task 8)*
 5. Supabase keeps each owner's lines separate (row-level security, see section 7) *(built in Task 5)* and works out float and calculated cash. *(Phase 3)*
 6. The Owner app shows float, calculated cash, alerts and reconciliation against the worker's blind closing count. *(later)*
 
@@ -814,10 +1017,11 @@ by the worker.
 - Task 4: SMS wake-up and inbox capture in the Agent app, passing all nine device tests on the Samsung (Android 10). The app uses the parser; the masking is not connected yet;
 - Task 4.5: the deleted-message check and the debug screen's self-refresh, passing the device tests on the Samsung (Android 10);
 - Task 5: identity and access in the local database: owners, lines, phones and pairing codes, with row-level security;
-- Task 6: the transaction ledger in the local database: append-only transactions in a hash chain, unknown messages, conflicts, the support alert table, the upload function and the race script. The database has 577 pgTAP checks in all.
+- Task 6: the transaction ledger in the local database: append-only transactions in a hash chain, unknown messages, conflicts, the support alert table, the upload function and the race script. The database has 577 pgTAP checks in all;
+- Task 7: pairing and sign-in in the Agent app, against the local stack, passing the device check on the Samsung (Android 10). Capture now runs only while the phone is paired.
 
-**Not built yet:** pairing and sign-in in the apps, storing transactions and
-skeletons on the phone and uploading them, float and calculated cash, sending
+**Not built yet:** storing transactions and skeletons on the phone and
+uploading them (Task 8), the Owner app's screens and its sign-in, float and calculated cash, sending
 alerts, reports, a hosted database, and testing on Android 13+ (Task 4b).
 
 ---
