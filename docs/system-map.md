@@ -4,7 +4,7 @@ A plain-English map of the system: what each part is, where it lives and how
 data moves through it. Keep it current: update it in any task that changes
 the structure.
 
-Last updated: Task 7 (pairing and sign-in in the Agent app), December 2026.
+Last updated: Task 7.5 (automatic checks), January 2027.
 
 ---
 
@@ -21,6 +21,8 @@ reconciliation.
 
 ```
 C:\dev\fw
+├── .github/workflows/               the automatic checks GitHub runs (see section 10)
+├── .coderabbit.yaml                 when CodeRabbit reviews a pull request (see section 10)
 ├── mobile/                          Flutter pub workspace (root pubspec lists the three members)
 │   ├── agent_app/                   Agent app: runs on the line's company phone (Android only)
 │   │   ├── config/                  which server the app is built for; only the example file is committed (see section 6)
@@ -882,7 +884,8 @@ powershell -ExecutionPolicy Bypass -File C:\dev\fw\backend\supabase\race-checks\
 
 **It wipes the local database,** before and after, because ledger rows cannot be
 deleted. It works only on the local container `supabase_db_floatwatch`, and saves
-its result to `notes\last-race.txt`.
+its result to `notes\last-race.txt`. GitHub also runs it on pull requests that
+change the backend (see section 10).
 
 ### What reaches the logs
 
@@ -988,7 +991,61 @@ Public fixtures use only the reserved fake ranges: customer numbers
 
 ---
 
-## 10. How data flows
+## 10. Automatic checks
+
+GitHub runs the test suites itself. With the ruleset below, nothing reaches main
+untested. The workflow is `.github/workflows/checks.yml`. It runs on each pull
+request to main and on each push to main. Every job gets its own fresh Linux
+computer.
+
+| Job | What it runs |
+| --- | --- |
+| `flutter` | `flutter analyze`, then the tests of the core package and both apps |
+| `kotlin` | builds the Agent app, then runs its Kotlin unit tests |
+| `database` | starts a local Supabase, applies the migrations, runs the pgTAP tests |
+| `races` | the race script of section 8, on a pull request that changes `backend/` or the workflow itself; otherwise it ends green at once |
+
+- **No secrets:** the workflow has read-only rights and uses none. The private
+  fixtures, the debug test sender and the server address are absent there; the
+  private tests are skipped.
+- **Public log:** anyone can read it. The output of `supabase start` holds local
+  keys, so it is hidden. A failed start shows its last lines without any that
+  could hold a key.
+- **Fixed versions:** each outside action is pinned to a commit, Flutter to a
+  version and its checksum, and the Supabase CLI to the lock file.
+
+**The ruleset on main** is set in GitHub's settings, not in a file. The owner
+switches it on once Task 7.5 is merged. Changes then go in only through a pull
+request that is up to date with main and has all four jobs green. Nobody can push
+to main directly, force a push or delete it, the owner included.
+
+**CodeRabbit** reviews a pull request once, when it opens (`.coderabbit.yaml`). A
+comment with `@coderabbitai review` asks for another review.
+
+**Known limits:**
+
+- The owner is the administrator and can switch the ruleset off. It stops
+  mistakes, not a stolen account.
+- A pull request can change `checks.yml` and so weaken its own checks. Every
+  change to that file needs the auditor's eye.
+- The checks show that the suites pass, not how many tests ran. A deleted test
+  file is not noticed.
+- `races` does not run on main. The pull request has already tested the same
+  files, which holds only while the ruleset is on.
+- The tools are downloaded at each run, so an outage elsewhere can turn a check
+  red. Run it again; do not switch the rule off.
+- A crossed race needs at least 20 of 40 rounds to overlap. A slow computer at
+  GitHub could give fewer. That is a FAIL, never a false PASS.
+- Pinned versions do not update themselves. A Flutter upgrade must also change the
+  version and the checksum in `checks.yml`.
+- When a reset fails, the race script prints its last lines through an older,
+  narrower key filter. Only local test keys could show. Widen it the next time the
+  script changes.
+- No test on a phone and no iOS build runs there.
+
+---
+
+## 11. How data flows
 
 Before anything else, the phone is paired with its line (see "Pairing on the
 phone" in section 6). *(built in Task 7, on the local stack)*
@@ -1006,7 +1063,7 @@ by the worker.
 
 ---
 
-## 11. Status today
+## 12. Status today
 
 **Built:**
 
@@ -1018,7 +1075,8 @@ by the worker.
 - Task 4.5: the deleted-message check and the debug screen's self-refresh, passing the device tests on the Samsung (Android 10);
 - Task 5: identity and access in the local database: owners, lines, phones and pairing codes, with row-level security;
 - Task 6: the transaction ledger in the local database: append-only transactions in a hash chain, unknown messages, conflicts, the support alert table, the upload function and the race script. The database has 577 pgTAP checks in all;
-- Task 7: pairing and sign-in in the Agent app, against the local stack, passing the device check on the Samsung (Android 10). Capture now runs only while the phone is paired.
+- Task 7: pairing and sign-in in the Agent app, against the local stack, passing the device check on the Samsung (Android 10). Capture now runs only while the phone is paired;
+- Task 7.5: the automatic checks on GitHub, and one CodeRabbit review per pull request.
 
 **Not built yet:** storing transactions and skeletons on the phone and
 uploading them (Task 8), the Owner app's screens and its sign-in, float and calculated cash, sending
@@ -1026,7 +1084,7 @@ alerts, reports, a hosted database, and testing on Android 13+ (Task 4b).
 
 ---
 
-## 12. Rules that hold everywhere
+## 13. Rules that hold everywhere
 
 - **Money is whole cents** (an integer). USD 1,040.00 is `104000`.
 - **No real data** in the repository. Real samples stay in git-ignored

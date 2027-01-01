@@ -1,0 +1,4 @@
+# One automatic review per pull request. For another: @coderabbitai review
+reviews:
+  auto_review:
+    auto_incremental_review: false

@@ -1,0 +1,179 @@
+# Runs every test suite on each pull request to main and each push to main.
+# The job names are the required checks in the ruleset on main.
+# It needs no secrets, and must never print a key: the log is public.
+name: checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push to a pull request stops its older run. Every push to main has a
+# group of its own, so it always runs to the end.
+concurrency:
+  group: checks-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+# Change these two together. The checksum is in Flutter's releases_linux.json.
+env:
+  FLUTTER_RELEASE: 3.50.3
+  FLUTTER_SHA256: 2e33e549e2dc61593bad95296ca55da2bae072c2d84e9c010d80a982037364ce
+
+jobs:
+  flutter:
+    name: flutter
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &install-flutter
+        name: Install Flutter
+        run: |
+          archive="$RUNNER_TEMP/flutter.tar.xz"
+          curl --fail --silent --show-error --location --retry 3 --output "$archive" \
+            "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_RELEASE}-stable.tar.xz"
+          echo "$FLUTTER_SHA256  $archive" | sha256sum --check
+          tar -xf "$archive" -C "$RUNNER_TEMP"
+          rm "$archive"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - &pub-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('mobile/pubspec.lock') }}
+      - &get-packages
+        name: Get packages, exactly as locked
+        working-directory: mobile
+        run: flutter pub get --enforce-lockfile
+      - name: Analyze
+        working-directory: mobile
+        run: flutter analyze
+      - name: Core tests
+        working-directory: mobile/packages/core
+        run: flutter test --reporter expanded
+      - name: Agent app tests
+        working-directory: mobile/agent_app
+        run: flutter test --reporter expanded
+      - name: Owner app tests
+        working-directory: mobile/owner_app
+        run: flutter test --reporter expanded
+
+  kotlin:
+    name: kotlin
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - *install-flutter
+      - *pub-cache
+      - *get-packages
+      # Wins over the project's gradle.properties, whose 8 GB is half this computer.
+      - name: Limit Gradle's memory
+        run: |
+          mkdir -p ~/.gradle
+          echo 'org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=1G' > ~/.gradle/gradle.properties
+      # Flutter also writes the Gradle wrapper and local.properties here.
+      - name: Build the Agent app
+        working-directory: mobile/agent_app
+        run: flutter build apk --debug
+      - name: Kotlin unit tests
+        working-directory: mobile/agent_app/android
+        run: ./gradlew :app:testDebugUnitTest
+
+  database:
+    name: database
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install the Supabase CLI, exactly as locked
+        working-directory: backend
+        run: npm ci --ignore-scripts
+      # The output holds local keys, so only a failed start shows its last lines,
+      # without any line that could hold one.
+      - name: Start Supabase
+        working-directory: backend
+        run: |
+          log="$RUNNER_TEMP/supabase-start.log"
+          if ! npx supabase start > "$log" 2>&1; then
+            echo 'Supabase did not start. Its last lines, without any that could hold a key:'
+            grep -viE 'key|secret|token|passw|jwt|service_role|eyJ|sb_|://[^ ]*@' "$log" | tail -n 20 || true
+            exit 1
+          fi
+      - name: Apply the migrations
+        working-directory: backend
+        run: npx supabase db reset
+      - name: Database tests
+        working-directory: backend
+        run: npx supabase test db
+
+  # Always starts on a pull request and decides for itself. A job that another
+  # job skips would count as passed, even when that other job had failed.
+  races:
+    name: races
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      # Two commits deep: the merge with main, and main itself to compare with.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Has the backend changed?
+        id: backend
+        run: |
+          code=0
+          git diff --quiet HEAD^1 HEAD -- backend .github/workflows/checks.yml || code=$?
+          case "$code" in
+            0) echo 'decision=skip' >> "$GITHUB_OUTPUT"; echo 'No change, so no races.' ;;
+            1) echo 'decision=run' >> "$GITHUB_OUTPUT"; echo 'Changed, so the races run.' ;;
+            *) echo "git could not compare the commits (exit code $code)"; exit 1 ;;
+          esac
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.backend.outputs.decision != 'skip'
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install the Supabase CLI, exactly as locked
+        if: steps.backend.outputs.decision != 'skip'
+        working-directory: backend
+        run: npm ci --ignore-scripts
+      - name: Start Supabase
+        if: steps.backend.outputs.decision != 'skip'
+        working-directory: backend
+        run: |
+          log="$RUNNER_TEMP/supabase-start.log"
+          if ! npx supabase start > "$log" 2>&1; then
+            echo 'Supabase did not start. Its last lines, without any that could hold a key:'
+            grep -viE 'key|secret|token|passw|jwt|service_role|eyJ|sb_|://[^ ]*@' "$log" | tail -n 20 || true
+            exit 1
+          fi
+      - name: Race checks
+        if: steps.backend.outputs.decision != 'skip'
+        run: pwsh -NoProfile -File backend/supabase/race-checks/run-races.ps1
