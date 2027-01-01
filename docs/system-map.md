@@ -1036,6 +1036,10 @@ comment with `@coderabbitai review` asks for another review.
   red. Run it again; do not switch the rule off.
 - A crossed race needs at least 20 of 40 rounds to overlap. A slow computer at
   GitHub could give fewer. That is a FAIL, never a false PASS.
+- On Linux the race script cannot stop a program that hangs. The job then ends
+  red: with FAIL, or at GitHub's 20-minute limit. It is never a false PASS, and
+  GitHub throws the computer away. Before using the script on a Linux computer of
+  your own, fix that first.
 - Pinned versions do not update themselves. A Flutter upgrade must also change the
   version and the checksum in `checks.yml`.
 - When a reset fails, the race script prints its last lines through an older,
