@@ -303,6 +303,25 @@ void main() {
       expect(fake.count('claim'), 1);
     });
 
+    test('the phone is paired, but its save failed: the next tap says so',
+        () async {
+      server
+        ..signedInBefore()
+        ..addCode(_code);
+      phone.failAfter(
+        'completePairing',
+        const PairingPhoneException(PhoneFailure.storeFailed),
+      );
+
+      expect(await service.pair(_code), PairResult.failed);
+      fake.calls.clear();
+
+      // Reading the saved state is what makes the phone save it again.
+      expect(await service.pair(_code), PairResult.paired);
+      expect(fake.calls, ['getPairing']);
+      expectPairedFrom(40);
+    });
+
     test('a claim that lands after the phone gave up', () async {
       final late = impatient();
       server

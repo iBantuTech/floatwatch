@@ -358,7 +358,7 @@ computer's local stack. There is no hosted server yet.
 | `agent_app: lib/pairing/pairing_screen.dart` | The screen and its messages |
 | `PairingState.kt` | The rules for the three states, and what a new pairing does with every stored value. Pure Kotlin |
 | `PairingStateTest.kt` | 41 unit tests for those rules |
-| `agent_app: test/` | One test file for each Dart file above, and `start_routing_test.dart` for the choice of screen. `support/fake_pairing.dart` stands in for the server and the phone. With the debug screen's tests: 372 |
+| `agent_app: test/` | One test file for each Dart file above, and `start_routing_test.dart` for the choice of screen. `support/fake_pairing.dart` stands in for the server and the phone. With the debug screen's tests: 373 |
 | `src/main/res/xml/data_extraction_rules.xml` | Excludes everything from backup and transfer (Android 12 and later) |
 | `src/debug/res/xml/network_security_config.xml` | Debug builds: HTTP to `127.0.0.1` and `localhost` only |
 
@@ -418,8 +418,16 @@ rules were not tried on a phone.
   removes them.
 - Only the last 10 earlier devices are remembered. The server never makes an
   ended device active again.
-- On Android 7, repeating a pairing save that failed can report success while the
-  disk is behind. The next save, or the next app start, puts it right.
+- When a pairing or its end does not reach the disk, only the running app knows of
+  it. The app saves it again each time it reads its pairing state: at app start,
+  after the check, and at every tap on "Pair". After a pairing, the capture run
+  writes it too. If Android stops the app before one of these works, the phone is
+  as it was before: an unfinished pairing is finished at the next app start, and a
+  phone that had ended captures again until the next app start ends it once more.
+- On Android 7, saving again can report success while the disk is still behind.
+  After a pairing, the capture run puts it right. After an end no run follows, so
+  the disk can go on saying "paired" until another value is saved; if the app is
+  stopped first, the next app start ends the phone again.
 - The sign-in is not encrypted beyond Android's own protection of app storage.
 - Development only: after `npx supabase db reset`, a phone that was never paired
   still holds an account that is gone. Pairing fails for up to an hour; clearing

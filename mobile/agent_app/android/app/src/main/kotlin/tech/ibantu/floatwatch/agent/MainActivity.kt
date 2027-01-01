@@ -118,8 +118,14 @@ class MainActivity : FlutterActivity() {
         else -> throw PairingCallFailed(ERROR_UNAVAILABLE)
     }
 
+    /**
+     * The saved state. Every check and every tap on "Pair" begins with this
+     * call, so an earlier save that failed is tried again here.
+     */
     private fun pairingStatus(): Map<String, Any?> {
-        val pairing = CaptureStore(this).pairing()
+        val store = CaptureStore(this)
+        store.savePairingAgain()
+        val pairing = store.pairing()
         return mapOf(
             "capture_state" to pairing.phase.stored,
             "device_id" to pairing.deviceId,
@@ -171,17 +177,33 @@ class MainActivity : FlutterActivity() {
      * Saves the pairing, then queues the run that reads on from the start. A
      * run that cannot be queued is not an error: the phone is paired, and the
      * next SMS or app start reads the same messages.
+     *
+     * When the save did not reach the disk, the run is queued all the same:
+     * in memory the phone is paired, so the next tap on "Pair" would not come
+     * here again, and the run's own save writes the pairing too.
      */
     private fun completePairing(call: MethodCall): Any? {
         val deviceId = deviceId(call)
-        CaptureStore(this).completePairing(deviceId)?.let { throw PairingCallFailed(it) }
-        Log.i(TAG, "paired: device=${PairingState.shortId(deviceId)}")
+        val error = CaptureStore(this).completePairing(deviceId)
+        if (error == null) {
+            Log.i(TAG, "paired: device=${PairingState.shortId(deviceId)}")
+            queuePairingRun()
+            return null
+        }
+        if (error == CaptureStore.ERROR_STORE_FAILED) {
+            Log.w(TAG, "paired, not saved: error=$error")
+            queuePairingRun()
+        }
+        throw PairingCallFailed(error)
+    }
+
+    /** Never throws, so it cannot change the answer to Dart. */
+    private fun queuePairingRun() {
         try {
             CaptureWorker.enqueue(applicationContext, CaptureStore.TRIGGER_PAIRING)
         } catch (e: Exception) {
             Log.w(TAG, "paired, capture not queued")
         }
-        return null
     }
 
     /** Answers whether this call ended the device. */

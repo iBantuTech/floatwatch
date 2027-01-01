@@ -86,7 +86,8 @@ class CaptureStore(context: Context) {
      * which on Android 8 and later brings the disk up to date, and answers
      * for the disk. Android 7 skips a write that changes nothing and reports
      * success; there the next save of any other value catches up. The
-     * position and totals are not touched by a repeat.
+     * position and totals are not touched by a repeat. See also
+     * [savePairingAgain].
      */
     fun completePairing(deviceId: String): String? = synchronized(ARRIVALS_LOCK) {
         val done = pairing().complete(deviceId, System.currentTimeMillis())
@@ -102,7 +103,8 @@ class CaptureStore(context: Context) {
                 .putLong(K_POSITION_ID, start.inboxId)
         }
         writePairing(edit, done.state)
-        if (edit.commit()) null else ERROR_STORE_FAILED
+        pairingUnsaved = !edit.commit()
+        if (pairingUnsaved) ERROR_STORE_FAILED else null
     }
 
     /**
@@ -117,8 +119,25 @@ class CaptureStore(context: Context) {
             if (after == before) return@synchronized false
             val edit = prefs.edit()
             writePairing(edit, after)
-            if (edit.commit()) true else null
+            pairingUnsaved = !edit.commit()
+            if (pairingUnsaved) null else true
         }
+
+    /**
+     * Writes the pairing again when the last save of a pairing or of its end
+     * did not reach the disk. Until then only this process knows of it. Does
+     * nothing otherwise. The values stay as they are, so the first end time
+     * and reason are kept. When this fails too, the next call tries again.
+     */
+    fun savePairingAgain() {
+        synchronized(ARRIVALS_LOCK) {
+            if (pairingUnsaved) {
+                val edit = prefs.edit()
+                writePairing(edit, pairing())
+                pairingUnsaved = !edit.commit()
+            }
+        }
+    }
 
     /** Sets or removes every value of the pairing, so no old one is left. */
     private fun writePairing(edit: SharedPreferences.Editor, state: PairingState) {
@@ -480,6 +499,13 @@ class CaptureStore(context: Context) {
 
         /** Whether a capture run is in progress. Read and changed only under [ARRIVALS_LOCK]. */
         private var captureRunning = false
+
+        /**
+         * Whether a pairing or its end is in memory but not on the disk. Here
+         * and not in the instance, because every caller makes its own store.
+         * Read and changed only under [ARRIVALS_LOCK].
+         */
+        private var pairingUnsaved = false
 
         private val REFERENCE = Regex("""^[A-Z]{2}\d{6}\.\d{4}\.T\d{7}$""")
         private val TYPE_NAME = Regex("""^[a-z_]{1,40}$""")
